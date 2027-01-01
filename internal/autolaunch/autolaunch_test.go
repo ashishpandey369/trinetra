@@ -111,13 +111,14 @@ func TestManagerAddToggleDeleteAndCleanup(t *testing.T) {
 		ServerID:    "mysmp",
 		Mode:        ModeApp,
 		AppName:     "TLauncher",
-		ProcessName: "tlauncher.exe",
+		ProcessName: "tlauncher",
+		ExecPath:    `C:\Users\demo\AppData\Roaming\.tlauncher\TLauncher.exe`,
 		Notify:      true,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !rv.Enabled || rv.ServerName != "MySMP" {
+	if !rv.Enabled || rv.ServerName != "MySMP" || rv.ExecPath == "" {
 		t.Fatalf("unexpected rule view: %+v", rv)
 	}
 

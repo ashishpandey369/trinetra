@@ -34,6 +34,7 @@ type Rule struct {
 	Enabled       bool       `json:"enabled"`
 	AppName       string     `json:"appName,omitempty"`
 	ProcessName   string     `json:"processName,omitempty"`
+	ExecPath      string     `json:"execPath,omitempty"`
 	Address       string     `json:"address,omitempty"`
 	BindAddr      string     `json:"bindAddr,omitempty"`
 	WakeOnPing    bool       `json:"wakeOnPing,omitempty"`
@@ -179,7 +180,7 @@ func (m *Manager) List() []RuleView {
 				rv.ActiveState = "watching"
 			}
 		case r.Mode == ModeApp:
-			if containsProcessMatch(runningProcs, r.ProcessName) {
+			if apps.MatchesApp(runningProcs, r.ProcessName, r.AppName) {
 				rv.ActiveState = "app-running"
 			} else {
 				rv.ActiveState = "watching"
@@ -208,6 +209,7 @@ func (m *Manager) Add(r Rule) (RuleView, error) {
 	case ModeApp:
 		r.AppName = strings.TrimSpace(r.AppName)
 		r.ProcessName = strings.TrimSpace(r.ProcessName)
+		r.ExecPath = strings.TrimSpace(r.ExecPath)
 		if r.ProcessName == "" {
 			r.ProcessName = r.AppName
 		}
@@ -239,7 +241,7 @@ func (m *Manager) Add(r Rule) (RuleView, error) {
 	m.rules = append(m.rules, r)
 	// Seed current app running state so adding an already-open app waits for its next launch.
 	if r.Mode == ModeApp {
-		m.prevAppActive[r.ID] = apps.IsAppRunning(r.ProcessName)
+		m.prevAppActive[r.ID] = apps.IsAppRunning(r.ProcessName, r.AppName)
 	}
 	if err := m.saveLocked(); err != nil {
 		m.mu.Unlock()
@@ -261,7 +263,7 @@ func (m *Manager) Toggle(id string, enabled bool) error {
 			if enabled {
 				m.rules[i].LastError = ""
 				if m.rules[i].Mode == ModeApp {
-					m.prevAppActive[id] = apps.IsAppRunning(m.rules[i].ProcessName)
+					m.prevAppActive[id] = apps.IsAppRunning(m.rules[i].ProcessName, m.rules[i].AppName)
 				}
 			}
 			found = true
@@ -330,9 +332,41 @@ func (m *Manager) RemoveByServer(serverID string) {
 	m.mu.Unlock()
 }
 
+// LaunchBoth starts the linked app (e.g., TLauncher or WhatsApp) AND its Minecraft server at the same time.
+func (m *Manager) LaunchBoth(id string) error {
+	m.mu.Lock()
+	var target *Rule
+	for i := range m.rules {
+		if m.rules[i].ID == id {
+			cp := m.rules[i]
+			target = &cp
+			break
+		}
+	}
+	m.mu.Unlock()
+	if target == nil {
+		return fmt.Errorf("auto-launch rule not found")
+	}
+
+	var appErr error
+	if target.Mode == ModeApp {
+		// Mark app active right away so the watcher doesn't fire a duplicate trigger 1s later.
+		m.mu.Lock()
+		m.prevAppActive[target.ID] = true
+		m.mu.Unlock()
+		appErr = apps.LaunchApp(target.ExecPath, target.ProcessName, target.AppName)
+	}
+
+	m.triggerRule(*target, fmt.Sprintf("Launched %s + server together", target.AppName))
+	if appErr != nil {
+		return fmt.Errorf("server starting, but could not open app: %w", appErr)
+	}
+	return nil
+}
+
 func (m *Manager) watchLoop() {
 	m.reconcileListeners()
-	ticker := time.NewTicker(2 * time.Second)
+	ticker := time.NewTicker(1 * time.Second)
 	defer ticker.Stop()
 
 	for {
@@ -355,7 +389,7 @@ func (m *Manager) pollAppRules() {
 		if !r.Enabled || r.Mode != ModeApp {
 			continue
 		}
-		active := containsProcessMatch(running, r.ProcessName)
+		active := apps.MatchesApp(running, r.ProcessName, r.AppName)
 		wasActive := m.prevAppActive[r.ID]
 		m.prevAppActive[r.ID] = active
 		if active && !wasActive {
@@ -485,24 +519,6 @@ func (m *Manager) clearRuleError(id string) {
 			return
 		}
 	}
-}
-
-func containsProcessMatch(running []string, target string) bool {
-	key := strings.ToLower(strings.TrimSpace(target))
-	if key == "" {
-		return false
-	}
-	keyBase := strings.TrimSuffix(filepath.Base(key), ".exe")
-	for _, proc := range running {
-		procBase := strings.TrimSuffix(proc, ".exe")
-		if proc == key || procBase == keyBase {
-			return true
-		}
-		if len(keyBase) >= 4 && strings.Contains(proc, keyBase) {
-			return true
-		}
-	}
-	return false
 }
 
 // --- OS Login Autostart helpers ---
