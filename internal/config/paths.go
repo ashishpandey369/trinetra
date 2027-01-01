@@ -6,7 +6,13 @@ import (
 	"runtime"
 )
 
-const AppVersion = "1.1.1"
+const AppVersion = "1.2.0"
+
+// RepoOwner and RepoName point to the GitHub repository used for self-updates.
+const (
+	RepoOwner = "ashishpandey369"
+	RepoName  = "trinetra"
+)
 
 // UserAgent is sent on outbound API requests (required by PaperMC Fill v3).
 const UserAgent = "MineHost/" + AppVersion + " (https://github.com/ashishpandey369/trinetra)"

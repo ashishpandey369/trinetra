@@ -18,6 +18,7 @@ import (
 	"minehost/internal/java"
 	"minehost/internal/notify"
 	"minehost/internal/server"
+	"minehost/internal/updater"
 	"minehost/internal/web"
 )
 
@@ -76,7 +77,18 @@ func main() {
 	}
 	autoMgr.Start()
 
-	handler, err := web.NewHandler(paths, javaMgr, cat, serverMgr, autoMgr, notifier)
+	var httpSrv *http.Server
+	updateMgr := updater.NewManager(config.RepoOwner, config.RepoName, config.AppVersion, notifier, func() {
+		autoMgr.Stop()
+		serverMgr.ShutdownAll(20 * time.Second)
+		if httpSrv != nil {
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			_ = httpSrv.Shutdown(ctx)
+		}
+	})
+
+	handler, err := web.NewHandler(paths, javaMgr, cat, serverMgr, autoMgr, notifier, updateMgr)
 	if err != nil {
 		log.Fatalf("Failed to initialize web dashboard: %v", err)
 	}
@@ -87,7 +99,7 @@ func main() {
 	}
 
 	url := fmt.Sprintf("http://%s:%d", displayHost(*host), actualPort)
-	httpSrv := &http.Server{
+	httpSrv = &http.Server{
 		Handler:           handler,
 		ReadHeaderTimeout: 10 * time.Second,
 	}
