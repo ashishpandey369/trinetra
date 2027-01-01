@@ -12,9 +12,11 @@ import (
 	"syscall"
 	"time"
 
+	"minehost/internal/autolaunch"
 	"minehost/internal/catalog"
 	"minehost/internal/config"
 	"minehost/internal/java"
+	"minehost/internal/notify"
 	"minehost/internal/server"
 	"minehost/internal/web"
 )
@@ -23,7 +25,9 @@ func main() {
 	host := flag.String("host", "127.0.0.1", "Interface to bind the dashboard HTTP server to")
 	port := flag.Int("port", 8080, "Port for the MineHost web dashboard (auto-picks another if busy)")
 	dataDir := flag.String("data-dir", "", "Custom directory to store servers, Java runtimes, and config")
-	noBrowser := flag.Bool("no-browser", false, "Do not automatically open the web dashboard in a browser")
+	noBrowser := flag.Bool("no-browser", false, "Do not automatically open the app window / browser")
+	appMode := flag.Bool("app-mode", true, "Open MineHost in a standalone desktop app window when Chrome/Edge/Chromium is installed")
+	installShortcut := flag.Bool("install-shortcut", false, "Create a Desktop/Start Menu/Application Launcher shortcut and exit")
 	showVersion := flag.Bool("version", false, "Print version and exit")
 	flag.Parse()
 
@@ -32,19 +36,47 @@ func main() {
 		return
 	}
 
+	if *installShortcut {
+		loc, err := web.InstallDesktopShortcut()
+		if err != nil {
+			log.Fatalf("Failed to install shortcut: %v", err)
+		}
+		fmt.Printf("MineHost shortcut installed: %s\n", loc)
+		return
+	}
+
 	paths, err := config.NewPaths(*dataDir)
 	if err != nil {
 		log.Fatalf("Failed to initialize data directory: %v", err)
 	}
 
+	notifier := notify.NewCenter(60)
 	javaMgr := java.NewManager(paths.JavaDir)
 	cat := catalog.NewService()
 	serverMgr, err := server.NewManager(paths, javaMgr, cat)
 	if err != nil {
 		log.Fatalf("Failed to load servers: %v", err)
 	}
+	serverMgr.SetEventCallback(func(level, title, message, serverID string) {
+		notifier.Emit(level, title, message, serverID)
+	})
 
-	handler, err := web.NewHandler(paths, javaMgr, cat, serverMgr)
+	autoMgr, err := autolaunch.NewManager(paths.AutoLaunchFile, autolaunch.ServerHooks{
+		IsRunning:  serverMgr.IsRunning,
+		ServerName: serverMgr.Name,
+		Start: func(serverID, reason string) error {
+			if cs, err := serverMgr.Console(serverID); err == nil {
+				cs.Append("SYSTEM", "Auto-launch triggered: "+reason)
+			}
+			return serverMgr.Start(serverID)
+		},
+	}, notifier)
+	if err != nil {
+		log.Fatalf("Failed to load auto-launch rules: %v", err)
+	}
+	autoMgr.Start()
+
+	handler, err := web.NewHandler(paths, javaMgr, cat, serverMgr, autoMgr, notifier)
 	if err != nil {
 		log.Fatalf("Failed to initialize web dashboard: %v", err)
 	}
@@ -62,7 +94,7 @@ func main() {
 
 	fmt.Println("====================================================")
 	fmt.Printf("  MineHost v%s is running!\n", config.AppVersion)
-	fmt.Printf("  Dashboard : %s\n", url)
+	fmt.Printf("  App URL   : %s\n", url)
 	fmt.Printf("  Data Dir  : %s\n", paths.DataDir)
 	fmt.Println("  Press Ctrl+C to stop MineHost and running servers.")
 	fmt.Println("====================================================")
@@ -70,7 +102,7 @@ func main() {
 	if !*noBrowser {
 		go func() {
 			time.Sleep(250 * time.Millisecond)
-			_ = web.OpenBrowser(url)
+			_ = web.OpenAppWindow(url, *appMode)
 		}()
 	}
 
@@ -85,6 +117,7 @@ func main() {
 	<-sigCh
 
 	fmt.Println("\nShutting down MineHost and saving running servers…")
+	autoMgr.Stop()
 	serverMgr.ShutdownAll(30 * time.Second)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()

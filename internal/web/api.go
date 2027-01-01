@@ -5,7 +5,9 @@ import (
 	"embed"
 	"encoding/json"
 	"fmt"
+	"io"
 	"io/fs"
+	"net"
 	"net/http"
 	"runtime"
 	"strconv"
@@ -13,9 +15,13 @@ import (
 	"sync"
 	"time"
 
+	"minehost/internal/apps"
+	"minehost/internal/autolaunch"
 	"minehost/internal/catalog"
 	"minehost/internal/config"
+	"minehost/internal/download"
 	"minehost/internal/java"
+	"minehost/internal/notify"
 	"minehost/internal/server"
 )
 
@@ -33,27 +39,50 @@ type javaInstallState struct {
 
 // Handler wires MineHost's REST API, SSE console stream, and embedded web dashboard.
 type Handler struct {
-	paths     *config.Paths
-	javaMgr   *java.Manager
-	catalog   *catalog.Service
-	serverMgr *server.Manager
-	mux       *http.ServeMux
+	paths         *config.Paths
+	javaMgr       *java.Manager
+	catalog       *catalog.Service
+	serverMgr     *server.Manager
+	autoLaunchMgr *autolaunch.Manager
+	notifier      *notify.Center
+	mux           *http.ServeMux
 
 	javaMu    sync.Mutex
 	javaState javaInstallState
 }
 
 // NewHandler builds an http.Handler serving both the embedded dashboard and JSON API.
-func NewHandler(paths *config.Paths, javaMgr *java.Manager, cat *catalog.Service, mgr *server.Manager) (http.Handler, error) {
+func NewHandler(
+	paths *config.Paths,
+	javaMgr *java.Manager,
+	cat *catalog.Service,
+	mgr *server.Manager,
+	autoMgr *autolaunch.Manager,
+	notifier *notify.Center,
+) (http.Handler, error) {
 	h := &Handler{
-		paths:     paths,
-		javaMgr:   javaMgr,
-		catalog:   cat,
-		serverMgr: mgr,
-		mux:       http.NewServeMux(),
+		paths:         paths,
+		javaMgr:       javaMgr,
+		catalog:       cat,
+		serverMgr:     mgr,
+		autoLaunchMgr: autoMgr,
+		notifier:      notifier,
+		mux:           http.NewServeMux(),
 	}
 
 	h.mux.HandleFunc("GET /api/info", h.handleInfo)
+	h.mux.HandleFunc("GET /api/network/public-ip", h.handlePublicIP)
+	h.mux.HandleFunc("POST /api/app/install-shortcut", h.handleInstallShortcut)
+	h.mux.HandleFunc("GET /api/notifications", h.handleNotifications)
+	h.mux.HandleFunc("GET /api/apps", h.handleAppsList)
+
+	h.mux.HandleFunc("GET /api/autolaunch", h.handleAutoLaunchList)
+	h.mux.HandleFunc("POST /api/autolaunch", h.handleAutoLaunchCreate)
+	h.mux.HandleFunc("DELETE /api/autolaunch/{id}", h.handleAutoLaunchDelete)
+	h.mux.HandleFunc("POST /api/autolaunch/{id}/toggle", h.handleAutoLaunchToggle)
+	h.mux.HandleFunc("GET /api/autolaunch/login", h.handleLoginAutostartGet)
+	h.mux.HandleFunc("PUT /api/autolaunch/login", h.handleLoginAutostartPut)
+
 	h.mux.HandleFunc("GET /api/catalog/versions", h.handleCatalogVersions)
 	h.mux.HandleFunc("GET /api/java", h.handleJavaList)
 	h.mux.HandleFunc("POST /api/java/install", h.handleJavaInstall)
@@ -73,6 +102,9 @@ func NewHandler(paths *config.Paths, javaMgr *java.Manager, cat *catalog.Service
 	h.mux.HandleFunc("POST /api/servers/{id}/open-folder", h.handleServerOpenFolder)
 	h.mux.HandleFunc("GET /api/servers/{id}/properties", h.handlePropertiesGet)
 	h.mux.HandleFunc("PUT /api/servers/{id}/properties", h.handlePropertiesPut)
+	h.mux.HandleFunc("GET /api/servers/{id}/players", h.handlePlayersGet)
+	h.mux.HandleFunc("POST /api/servers/{id}/players/{action}", h.handlePlayerAction)
+	h.mux.HandleFunc("PUT /api/servers/{id}/verification", h.handleVerificationPut)
 	h.mux.HandleFunc("GET /api/servers/{id}/logs/stream", h.handleLogsStream)
 
 	distSub, err := fs.Sub(staticFS, "dist")
@@ -131,6 +163,152 @@ func (h *Handler) handleInfo(w http.ResponseWriter, r *http.Request) {
 		"javaDir":    h.paths.JavaDir,
 		"localIps":   server.LocalIPv4Addresses(),
 	})
+}
+
+func (h *Handler) handlePublicIP(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://api.ipify.org", nil)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	req.Header.Set("User-Agent", config.UserAgent)
+	resp, err := download.Client.Do(req)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, "could not reach public IP service")
+		return
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 64))
+	ipStr := strings.TrimSpace(string(body))
+	if net.ParseIP(ipStr) == nil {
+		writeError(w, http.StatusBadGateway, "unexpected public IP response")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"ip": ipStr})
+}
+
+func (h *Handler) handleInstallShortcut(w http.ResponseWriter, r *http.Request) {
+	location, err := InstallDesktopShortcut()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if h.notifier != nil {
+		h.notifier.Emit("success", "Desktop Shortcut Created", fmt.Sprintf("Installed MineHost launcher at %s", location), "")
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "installed", "location": location})
+}
+
+func (h *Handler) handleNotifications(w http.ResponseWriter, r *http.Request) {
+	if h.notifier == nil {
+		writeJSON(w, http.StatusOK, map[string]any{"events": []notify.Event{}})
+		return
+	}
+	afterStr := r.URL.Query().Get("after")
+	if afterStr != "" {
+		afterID, err := strconv.ParseInt(afterStr, 10, 64)
+		if err == nil {
+			writeJSON(w, http.StatusOK, map[string]any{"events": h.notifier.Since(afterID)})
+			return
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"events": h.notifier.Latest(30)})
+}
+
+func (h *Handler) handleAppsList(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"apps": apps.DiscoverInstalled()})
+}
+
+func (h *Handler) handleAutoLaunchList(w http.ResponseWriter, r *http.Request) {
+	var rules []autolaunch.RuleView
+	if h.autoLaunchMgr != nil {
+		rules = h.autoLaunchMgr.List()
+	} else {
+		rules = []autolaunch.RuleView{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"rules":          rules,
+		"loginAutostart": autolaunch.GetLoginAutostart(),
+	})
+}
+
+func (h *Handler) handleAutoLaunchCreate(w http.ResponseWriter, r *http.Request) {
+	if h.autoLaunchMgr == nil {
+		writeError(w, http.StatusServiceUnavailable, "auto-launch manager unavailable")
+		return
+	}
+	var req autolaunch.Rule
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON body")
+		return
+	}
+	rv, err := h.autoLaunchMgr.Add(req)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if h.notifier != nil {
+		desc := fmt.Sprintf("Auto-launch enabled for %s", rv.ServerName)
+		if rv.Mode == autolaunch.ModeApp {
+			desc = fmt.Sprintf("Will start %s when %s opens", rv.ServerName, rv.AppName)
+		} else if rv.Mode == autolaunch.ModeAddress {
+			desc = fmt.Sprintf("Will start %s when Minecraft joins %s", rv.ServerName, rv.Address)
+		}
+		h.notifier.Emit("info", "Auto-Launch Saved", desc, rv.ServerID)
+	}
+	writeJSON(w, http.StatusCreated, rv)
+}
+
+func (h *Handler) handleAutoLaunchDelete(w http.ResponseWriter, r *http.Request) {
+	if h.autoLaunchMgr == nil {
+		writeError(w, http.StatusServiceUnavailable, "auto-launch manager unavailable")
+		return
+	}
+	if err := h.autoLaunchMgr.Delete(r.PathValue("id")); err != nil {
+		writeError(w, http.StatusNotFound, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
+}
+
+func (h *Handler) handleAutoLaunchToggle(w http.ResponseWriter, r *http.Request) {
+	if h.autoLaunchMgr == nil {
+		writeError(w, http.StatusServiceUnavailable, "auto-launch manager unavailable")
+		return
+	}
+	var body struct {
+		Enabled bool `json:"enabled"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON body")
+		return
+	}
+	if err := h.autoLaunchMgr.Toggle(r.PathValue("id"), body.Enabled); err != nil {
+		writeError(w, http.StatusNotFound, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "updated"})
+}
+
+func (h *Handler) handleLoginAutostartGet(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]bool{"enabled": autolaunch.GetLoginAutostart()})
+}
+
+func (h *Handler) handleLoginAutostartPut(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Enabled bool `json:"enabled"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON body")
+		return
+	}
+	if err := autolaunch.SetLoginAutostart(body.Enabled); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"enabled": body.Enabled})
 }
 
 func (h *Handler) handleCatalogVersions(w http.ResponseWriter, r *http.Request) {
@@ -273,11 +451,18 @@ func (h *Handler) handleServerUpdate(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) handleServerDelete(w http.ResponseWriter, r *http.Request) {
-	if err := h.serverMgr.Delete(r.PathValue("id")); err != nil {
+	id := r.PathValue("id")
+	force := r.URL.Query().Get("force") == "true"
+	if h.autoLaunchMgr != nil {
+		// Release any listening port before removing server files.
+		h.autoLaunchMgr.RemoveByServer(id)
+	}
+	freed, err := h.serverMgr.Delete(id, force)
+	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
+	writeJSON(w, http.StatusOK, map[string]any{"status": "deleted", "freedBytes": freed})
 }
 
 func (h *Handler) handleServerEULA(w http.ResponseWriter, r *http.Request) {
@@ -366,6 +551,48 @@ func (h *Handler) handlePropertiesPut(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := h.serverMgr.WriteProperties(r.PathValue("id"), body.Properties); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "saved"})
+}
+
+func (h *Handler) handlePlayersGet(w http.ResponseWriter, r *http.Request) {
+	info, err := h.serverMgr.ReadVerification(r.PathValue("id"))
+	if err != nil {
+		writeError(w, http.StatusNotFound, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, info)
+}
+
+func (h *Handler) handlePlayerAction(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Username string `json:"username"`
+		Reason   string `json:"reason"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON body")
+		return
+	}
+	if err := h.serverMgr.PlayerAction(r.PathValue("id"), r.PathValue("action"), body.Username, body.Reason); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
+func (h *Handler) handleVerificationPut(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		OnlineMode           *bool `json:"onlineMode"`
+		WhitelistEnabled     *bool `json:"whitelistEnabled"`
+		EnforceSecureProfile *bool `json:"enforceSecureProfile"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON body")
+		return
+	}
+	if err := h.serverMgr.UpdateVerification(r.PathValue("id"), body.OnlineMode, body.WhitelistEnabled, body.EnforceSecureProfile); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
