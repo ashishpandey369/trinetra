@@ -1,0 +1,135 @@
+package server
+
+import (
+	"bufio"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+)
+
+// DefaultProperties returns sensible initial server.properties values for new servers.
+func DefaultProperties(motd string, port int) map[string]string {
+	if motd == "" {
+		motd = "A Minecraft Server hosted with MineHost"
+	}
+	if port <= 0 {
+		port = 25565
+	}
+	return map[string]string{
+		"motd":                motd,
+		"server-port":         fmt.Sprintf("%d", port),
+		"gamemode":            "survival",
+		"difficulty":          "normal",
+		"max-players":         "20",
+		"online-mode":         "true",
+		"pvp":                 "true",
+		"white-list":          "false",
+		"view-distance":       "10",
+		"simulation-distance": "10",
+		"spawn-protection":    "16",
+		"allow-nether":        "true",
+		"hardcore":            "false",
+		"enable-command-block": "false",
+	}
+}
+
+// ReadProperties reads key=value pairs from server.properties.
+// Missing file returns an empty map without error.
+func ReadProperties(serverDir string) (map[string]string, error) {
+	path := filepath.Join(serverDir, "server.properties")
+	f, err := os.Open(path)
+	if os.IsNotExist(err) {
+		return map[string]string{}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+
+	props := make(map[string]string)
+	scanner := bufio.NewScanner(f)
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, "!") {
+			continue
+		}
+		sep := strings.IndexAny(line, "=:")
+		if sep < 0 {
+			continue
+		}
+		key := strings.TrimSpace(line[:sep])
+		val := strings.TrimSpace(line[sep+1:])
+		if key != "" {
+			props[key] = val
+		}
+	}
+	return props, scanner.Err()
+}
+
+// WriteProperties updates server.properties in place while preserving existing comments and ordering.
+func WriteProperties(serverDir string, updates map[string]string) error {
+	path := filepath.Join(serverDir, "server.properties")
+	var lines []string
+	seen := make(map[string]bool)
+
+	if data, err := os.ReadFile(path); err == nil {
+		rawLines := strings.Split(strings.ReplaceAll(string(data), "\r\n", "\n"), "\n")
+		for i, line := range rawLines {
+			// Skip trailing empty line added by final newline.
+			if i == len(rawLines)-1 && line == "" {
+				continue
+			}
+			trimmed := strings.TrimSpace(line)
+			if trimmed == "" || strings.HasPrefix(trimmed, "#") || strings.HasPrefix(trimmed, "!") {
+				lines = append(lines, line)
+				continue
+			}
+			sep := strings.IndexAny(trimmed, "=:")
+			if sep < 0 {
+				lines = append(lines, line)
+				continue
+			}
+			key := strings.TrimSpace(trimmed[:sep])
+			if newVal, ok := updates[key]; ok {
+				lines = append(lines, key+"="+sanitizePropValue(newVal))
+				seen[key] = true
+			} else {
+				lines = append(lines, line)
+			}
+		}
+	} else if !os.IsNotExist(err) {
+		return err
+	} else {
+		lines = append(lines, "# Minecraft server properties (managed by MineHost)")
+	}
+
+	var extraKeys []string
+	for k := range updates {
+		if !seen[k] {
+			extraKeys = append(extraKeys, k)
+		}
+	}
+	sort.Strings(extraKeys)
+	for _, k := range extraKeys {
+		cleanKey := sanitizePropKey(k)
+		if cleanKey == "" {
+			continue
+		}
+		lines = append(lines, cleanKey+"="+sanitizePropValue(updates[k]))
+	}
+
+	content := strings.Join(lines, "\n") + "\n"
+	return os.WriteFile(path, []byte(content), 0o644)
+}
+
+func sanitizePropKey(k string) string {
+	k = strings.TrimSpace(k)
+	k = strings.NewReplacer("\r", "", "\n", "", "=", "", ":", "").Replace(k)
+	return k
+}
+
+func sanitizePropValue(v string) string {
+	return strings.NewReplacer("\r", "", "\n", "").Replace(v)
+}
