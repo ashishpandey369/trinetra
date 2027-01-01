@@ -1546,6 +1546,106 @@ input:focus, select:focus, textarea:focus, button:focus-visible {
   flex-wrap: wrap;
 }
 
+/* Settings button, version pill & updater */
+.btn-settings {
+  position: relative;
+}
+
+.version-pill {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--text-muted);
+}
+
+.update-dot {
+  position: absolute;
+  top: -3px;
+  right: -3px;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--accent);
+  border: 2px solid var(--bg-elevated);
+  animation: pulse 1.3s ease-in-out infinite;
+}
+
+.settings-section-box {
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.settings-section-box h3 {
+  margin: 0 0 3px;
+  font-size: 14.5px;
+}
+
+.update-box {
+  border-color: rgba(64, 184, 120, 0.3);
+}
+
+.update-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
+.version-action-btn {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1px;
+  padding: 8px 16px;
+  min-width: 150px;
+}
+
+.version-action-btn span:first-child {
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.version-action-btn span:last-child {
+  font-size: 11px;
+  opacity: 0.88;
+}
+
+.update-status-line {
+  font-size: 12.5px;
+  color: var(--text-muted);
+  padding: 8px 10px;
+  background: var(--bg-elevated);
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+}
+
+.update-status-line.available {
+  color: #6ee7a8;
+  border-color: rgba(64, 184, 120, 0.45);
+  background: var(--accent-soft);
+}
+
+.update-status-line.error {
+  color: #fca5a5;
+  border-color: rgba(229, 83, 83, 0.45);
+  background: rgba(229, 83, 83, 0.12);
+}
+
+.inline-actions-row {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
 /* Toasts */
 .toast-container {
   position: fixed;

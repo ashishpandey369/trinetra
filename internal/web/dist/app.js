@@ -17,6 +17,9 @@
     lastNotifId: 0,
     unreadNotifs: 0,
     publicIP: '',
+    updateStatus: null,
+    updatePollTimer: null,
+    relaunching: false,
   };
 
   const PROPERTY_DEFS = [
@@ -93,6 +96,12 @@
       state.info = await api('/api/info');
       const osLabel = state.info.os === 'windows' ? 'Windows' : state.info.os === 'darwin' ? 'macOS' : 'Linux';
       $('host-meta').textContent = `v${state.info.version} · ${osLabel}/${state.info.arch}`;
+      $('topbar-version-pill').textContent = `v${state.info.version}`;
+      $('srv-app-version').textContent = `v${state.info.version}`;
+      $('settings-version-label').textContent = `v${state.info.version}`;
+      $('settings-exe-path').textContent = state.info.exePath || '—';
+      $('settings-data-dir').textContent = state.info.dataDir || '—';
+      $('settings-platform').textContent = `${osLabel}/${state.info.arch}`;
       $('data-dir-label').textContent = state.info.dataDir;
       $('data-dir-label').title = state.info.dataDir;
     } catch (_) {
@@ -958,11 +967,193 @@
     }
   }
 
+  // --- App Settings & GitHub Self-Updater ---
+  function renderUpdateStatus(st) {
+    if (!st) return;
+    state.updateStatus = st;
+    const isBusy = ['checking', 'downloading', 'verifying', 'installing', 'restarting'].includes(st.state);
+
+    $('update-dot').classList.toggle('hidden', !st.updateAvailable);
+    if (st.currentVersion) {
+      $('topbar-version-pill').textContent = `v${st.currentVersion}`;
+      $('srv-app-version').textContent = `v${st.currentVersion}`;
+      $('settings-version-label').textContent = `v${st.currentVersion}`;
+    }
+    if (st.exePath) {
+      $('settings-exe-path').textContent = st.exePath;
+    }
+
+    const btn = $('btn-version-action');
+    const cta = $('settings-version-cta');
+    btn.disabled = isBusy;
+    if (st.state === 'available') {
+      cta.textContent = `Install v${st.latestVersion} & Relaunch`;
+      $('srv-app-version').textContent = `v${st.currentVersion} → v${st.latestVersion}`;
+    } else if (st.state === 'downloading') {
+      cta.textContent = 'Downloading…';
+    } else if (st.state === 'verifying') {
+      cta.textContent = 'Verifying SHA-256…';
+    } else if (st.state === 'installing' || st.state === 'restarting') {
+      cta.textContent = 'Relaunching…';
+    } else if (st.state === 'checking') {
+      cta.textContent = 'Checking…';
+    } else if (st.state === 'up-to-date') {
+      cta.textContent = 'Up to date (re-check)';
+    } else {
+      cta.textContent = 'Check & Update';
+    }
+
+    const line = $('update-status-line');
+    line.className = 'update-status-line';
+    if (st.error) {
+      line.classList.add('error');
+      line.textContent = st.error;
+    } else if (st.updateAvailable) {
+      line.classList.add('available');
+      line.textContent = st.message || `MineHost v${st.latestVersion} is available! Click the version button to download, install, and relaunch.`;
+    } else {
+      line.textContent = st.message || 'Click the version button to check GitHub Releases.';
+    }
+
+    const showProg = st.state === 'downloading' || st.state === 'verifying' || st.state === 'installing' || st.state === 'restarting';
+    $('update-progress-wrap').classList.toggle('hidden', !showProg);
+    if (showProg) {
+      const bar = $('update-progress-bar');
+      if (st.total > 0) {
+        const pct = Math.min(100, Math.round((st.downloaded / st.total) * 100));
+        bar.classList.remove('indeterminate');
+        bar.style.width = `${pct}%`;
+        $('update-progress-bytes').textContent = `${formatBytes(st.downloaded)} / ${formatBytes(st.total)} (${pct}%)`;
+      } else {
+        bar.classList.add('indeterminate');
+        $('update-progress-bytes').textContent = st.downloaded > 0 ? formatBytes(st.downloaded) : (st.message || '');
+      }
+    }
+  }
+
+  async function checkForUpdates(silent = false) {
+    try {
+      const st = await api('/api/update/check', { method: 'POST' });
+      renderUpdateStatus(st);
+      if (st.updateAvailable && silent) {
+        toast(`Update available: MineHost v${st.latestVersion} (open Settings to install)`, 'success');
+      } else if (!silent) {
+        toast(st.message || (st.updateAvailable ? `Update v${st.latestVersion} available!` : 'Already up to date'), st.updateAvailable ? 'success' : 'info');
+      }
+      return st;
+    } catch (err) {
+      renderUpdateStatus({ ...(state.updateStatus || {}), state: 'error', error: err.message });
+      if (!silent) toast(`Update check failed: ${err.message}`, 'error');
+      return null;
+    }
+  }
+
+  async function handleVersionClick() {
+    let st = state.updateStatus;
+    if (!st || !st.updateAvailable) {
+      st = await checkForUpdates(false);
+      if (!st || !st.updateAvailable) return;
+    }
+    try {
+      const startSt = await api('/api/update/install', { method: 'POST' });
+      renderUpdateStatus(startSt);
+      toast(`Downloading MineHost v${st.latestVersion}…`, 'info');
+      startUpdatePolling();
+    } catch (err) {
+      toast(err.message, 'error');
+    }
+  }
+
+  function startUpdatePolling() {
+    if (state.updatePollTimer) clearInterval(state.updatePollTimer);
+    state.updatePollTimer = setInterval(async () => {
+      try {
+        const st = await api('/api/update/status');
+        renderUpdateStatus(st);
+        if (st.state === 'restarting') {
+          state.relaunching = true;
+        }
+        if (st.state === 'error' || st.state === 'up-to-date') {
+          clearInterval(state.updatePollTimer);
+          state.updatePollTimer = null;
+        }
+      } catch (_) {
+        // Server exited to relaunch the new executable — wait for it to come back and reload!
+        if (state.relaunching || (state.updateStatus && ['installing', 'restarting'].includes(state.updateStatus.state))) {
+          state.relaunching = true;
+          $('update-status-line').textContent = 'Waiting for updated MineHost to finish relaunching…';
+          try {
+            const info = await fetch('/api/info', { cache: 'no-store' });
+            if (info.ok) {
+              clearInterval(state.updatePollTimer);
+              state.updatePollTimer = null;
+              window.location.reload();
+            }
+          } catch (_) {}
+        }
+      }
+    }, 650);
+  }
+
+  async function openAppSettingsModal() {
+    $('modal-app-settings').showModal();
+    try {
+      const [upd, auto] = await Promise.all([
+        api('/api/update/status'),
+        api('/api/autolaunch'),
+      ]);
+      renderUpdateStatus(upd);
+      $('chk-settings-login-autostart').checked = Boolean(auto.loginAutostart);
+      $('settings-autolaunch-count').textContent = String((auto.rules || []).length);
+    } catch (err) {
+      toast(err.message, 'error');
+    }
+  }
+
   function bindEvents() {
     $('btn-new-server').addEventListener('click', openCreateModal);
     $('btn-empty-create').addEventListener('click', openCreateModal);
     $('btn-install-shortcut').addEventListener('click', installDesktopShortcut);
     $('btn-empty-shortcut').addEventListener('click', installDesktopShortcut);
+
+    $('btn-app-settings').addEventListener('click', openAppSettingsModal);
+    $('btn-srv-open-settings').addEventListener('click', openAppSettingsModal);
+    $('btn-srv-settings-autolaunch').addEventListener('click', openAutoLaunchModal);
+    $('btn-srv-version-update').addEventListener('click', async () => {
+      await openAppSettingsModal();
+      await handleVersionClick();
+    });
+    $('btn-version-action').addEventListener('click', handleVersionClick);
+    $('btn-settings-open-autolaunch').addEventListener('click', () => {
+      $('modal-app-settings').close();
+      openAutoLaunchModal();
+    });
+    $('btn-settings-java').addEventListener('click', () => {
+      $('modal-app-settings').close();
+      $('modal-java').showModal();
+      refreshJavaModal();
+    });
+    $('btn-settings-browser-notif').addEventListener('click', async () => {
+      if (!('Notification' in window)) {
+        toast('Browser notifications not supported in this window', 'warn');
+        return;
+      }
+      const perm = await Notification.requestPermission();
+      toast(perm === 'granted' ? 'Browser alerts enabled!' : `Notification permission: ${perm}`, perm === 'granted' ? 'success' : 'warn');
+    });
+    $('chk-settings-login-autostart').addEventListener('change', async (e) => {
+      try {
+        await api('/api/autolaunch/login', {
+          method: 'PUT',
+          body: JSON.stringify({ enabled: e.target.checked }),
+        });
+        $('chk-login-autostart').checked = e.target.checked;
+        toast(e.target.checked ? 'MineHost will start on login' : 'Disabled login autostart', 'success');
+      } catch (err) {
+        e.target.checked = !e.target.checked;
+        toast(err.message, 'error');
+      }
+    });
 
     $('btn-auto-launch').addEventListener('click', openAutoLaunchModal);
     $('btn-srv-autolaunch').addEventListener('click', openAutoLaunchModal);
@@ -1344,6 +1535,7 @@
         loadPlayers(state.selectedId);
       }
     }, 1500);
+    setTimeout(() => checkForUpdates(true), 2500);
   }
 
   init();
