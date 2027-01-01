@@ -393,8 +393,8 @@
                     <span>Online Drive / Sync Method</span>
                     <select id="sync-provider">
                       <option value="none">Disabled</option>
+                      <option value="webdav">Koofr / WebDAV Cloud Drive (10 GB Free · One-Time Setup)</option>
                       <option value="github">GitHub Release Slot (Free, 2 GB/file, Zero Extra Apps)</option>
-                      <option value="webdav">WebDAV Cloud Drive (Koofr 10GB, Nextcloud, pCloud)</option>
                       <option value="folder">Shared Sync Folder (Google Drive Desktop, OneDrive, Syncthing)</option>
                     </select>
                   </label>
@@ -419,21 +419,33 @@
                 </div>
 
                 <div id="sync-fields-webdav" class="sync-provider-fields hidden">
+                  <div class="field-row">
+                    <span><strong>Koofr (10 GB Free)</strong> or Any WebDAV Cloud Drive</span>
+                    <button type="button" id="btn-sync-koofr-preset" class="chip-btn">Fill Koofr URL</button>
+                  </div>
                   <label class="field">
                     <span>WebDAV Folder URL</span>
                     <input type="text" id="sync-webdav-url" placeholder="https://app.koofr.net/dav/Koofr/MineHost-SMP">
                   </label>
                   <div class="form-grid">
                     <label class="field">
-                      <span>Username / Email</span>
-                      <input type="text" id="sync-webdav-user" autocomplete="off">
+                      <span>Koofr Email / Username</span>
+                      <input type="text" id="sync-webdav-user" placeholder="you@gmail.com" autocomplete="off">
                     </label>
                     <label class="field">
-                      <span>App Password</span>
+                      <span>Generated App Password</span>
                       <input type="password" id="sync-webdav-pass" placeholder="Leave blank to keep saved password" autocomplete="off">
                     </label>
                   </div>
-                  <p class="muted-text">Works directly over HTTPS with zero extra installs (e.g. Koofr 10 GB free, Nextcloud, OwnCloud, pCloud).</p>
+                  <details class="verify-guide">
+                    <summary>How to get your Koofr values (one-time 2-min setup)</summary>
+                    <ol>
+                      <li>Create a free 10 GB account at <a href="https://koofr.net" target="_blank" rel="noopener noreferrer">koofr.net</a> and make a folder named <code>MineHost-SMP</code>.</li>
+                      <li>Go to <a href="https://app.koofr.net/app/admin/preferences/password" target="_blank" rel="noopener noreferrer">Koofr → Preferences → Password</a> → scroll to <strong>App passwords</strong> → name it <code>MineHost</code> → click <strong>Generate</strong>.</li>
+                      <li>Paste your <strong>Koofr email</strong>, that <strong>App Password</strong> (not your main login password), and URL <code>https://app.koofr.net/dav/Koofr/MineHost-SMP</code> above.</li>
+                      <li>Click <strong>Test Connection</strong>, then <strong>Save Sync Settings</strong>. You never have to do this again!</li>
+                    </ol>
+                  </details>
                 </div>
 
                 <div id="sync-fields-folder" class="sync-provider-fields hidden">
@@ -475,7 +487,8 @@
                   </label>
                 </div>
 
-                <div class="form-actions">
+                <div class="form-actions" style="gap:8px">
+                  <button type="button" id="btn-sync-test" class="btn btn-secondary">Test Connection</button>
                   <button type="submit" class="btn btn-primary">Save Sync Settings</button>
                 </div>
               </form>
@@ -924,6 +937,31 @@
             </label>
           </div>
         </fieldset>
+
+        <details class="verify-guide">
+          <summary>Optional: One-Time Koofr Cloud Sync Setup (10 GB Free · Auto Push/Pull)</summary>
+          <p class="muted-text" style="margin:8px 0">Connect Koofr once so closing TLauncher <strong>auto-pushes your world</strong> and opening TLauncher <strong>auto-pulls your friend's latest world</strong> — no extra apps needed!</p>
+          <ol>
+            <li>Sign up free at <a href="https://koofr.net" target="_blank" rel="noopener noreferrer">koofr.net</a> and create a folder (e.g. <code>MineHost-SMP</code>).</li>
+            <li>Open <a href="https://app.koofr.net/app/admin/preferences/password" target="_blank" rel="noopener noreferrer">Koofr → Preferences → Password</a> → <strong>App passwords</strong> → generate one named <code>MineHost</code>.</li>
+            <li>Enter these 3 values below (saved permanently on disk — one-time setup!):</li>
+          </ol>
+          <div class="form-grid" style="margin-top:8px">
+            <label class="field">
+              <span>Koofr Email</span>
+              <input type="text" id="create-koofr-email" placeholder="you@gmail.com" autocomplete="off">
+            </label>
+            <label class="field">
+              <span>Koofr App Password</span>
+              <input type="password" id="create-koofr-pass" placeholder="From App passwords → Generate" autocomplete="off">
+            </label>
+          </div>
+          <label class="field" style="margin-top:8px">
+            <span>Koofr Folder Name</span>
+            <input type="text" id="create-koofr-folder" value="MineHost-SMP" placeholder="MineHost-SMP" autocomplete="off">
+            <small class="muted-text">URL used: <code id="create-koofr-url-preview">https://app.koofr.net/dav/Koofr/MineHost-SMP</code></small>
+          </label>
+        </details>
 
         <label class="eula-check">
           <input type="checkbox" id="create-eula" checked>

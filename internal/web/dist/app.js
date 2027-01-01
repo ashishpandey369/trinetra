@@ -1582,8 +1582,27 @@
           method: 'POST',
           body: JSON.stringify(payload),
         });
+        const kEmail = $('create-koofr-email').value.trim();
+        const kPass = $('create-koofr-pass').value;
+        const kFolder = ($('create-koofr-folder').value.trim() || 'MineHost-SMP').replace(/^\/+|\/+$/g, '');
+        if (kEmail && kPass) {
+          await api(`/api/servers/${encodeURIComponent(created.id)}/sync`, {
+            method: 'PUT',
+            body: JSON.stringify({
+              provider: 'webdav',
+              webdavUrl: `https://app.koofr.net/dav/Koofr/${kFolder}`,
+              webdavUser: kEmail,
+              webdavPass: kPass,
+              autoPullOnAppOpen: true,
+              autoPushOnAppClose: true,
+              includeAddons: true,
+            }),
+          }).catch((syncErr) => toast(`Server created, but Koofr save failed: ${syncErr.message}`, 'warn'));
+        }
         $('modal-create').close();
         $('create-form').reset();
+        $('create-koofr-folder').value = 'MineHost-SMP';
+        $('create-koofr-url-preview').textContent = 'https://app.koofr.net/dav/Koofr/MineHost-SMP';
         $('create-mem-range').value = '2048';
         $('create-mem-label').textContent = '2048 MB';
         $('create-port').value = '25565';
@@ -1747,6 +1766,39 @@
     });
 
     // Cloud Sync events
+    $('create-koofr-folder').addEventListener('input', (e) => {
+      const f = (e.target.value.trim() || 'MineHost-SMP').replace(/^\/+|\/+$/g, '');
+      $('create-koofr-url-preview').textContent = `https://app.koofr.net/dav/Koofr/${f}`;
+    });
+    $('btn-sync-koofr-preset').addEventListener('click', () => {
+      const srv = getSelectedServer();
+      const folder = srv ? `MineHost-${srv.name.replace(/[^A-Za-z0-9_-]+/g, '-')}` : 'MineHost-SMP';
+      $('sync-provider').value = 'webdav';
+      $('sync-webdav-url').value = `https://app.koofr.net/dav/Koofr/${folder}`;
+      toggleSyncProviderFields();
+      toast('Filled Koofr WebDAV URL — enter your email and App Password, then click Test Connection.');
+    });
+    $('btn-sync-test').addEventListener('click', async () => {
+      const srv = getSelectedServer();
+      if (!srv) return;
+      try {
+        const res = await api(`/api/servers/${encodeURIComponent(srv.id)}/sync/test`, {
+          method: 'POST',
+          body: JSON.stringify({
+            provider: $('sync-provider').value,
+            githubRepo: $('sync-gh-repo').value.trim(),
+            githubToken: $('sync-gh-token').value.trim(),
+            webdavUrl: $('sync-webdav-url').value.trim(),
+            webdavUser: $('sync-webdav-user').value.trim(),
+            webdavPass: $('sync-webdav-pass').value,
+            folderPath: $('sync-folder-path').value.trim(),
+          }),
+        });
+        toast(res.message || 'Connection verified!', 'success');
+      } catch (err) {
+        toast(`Connection failed: ${err.message}`, 'error');
+      }
+    });
     $('sync-provider').addEventListener('change', toggleSyncProviderFields);
     $('btn-sync-refresh').addEventListener('click', () => {
       const srv = getSelectedServer();
