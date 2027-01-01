@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"crypto/md5"
 	"encoding/json"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"time"
 )
 
 var validUsernameRe = regexp.MustCompile(`^[A-Za-z0-9_]{3,16}$`)
@@ -29,6 +31,8 @@ type VerificationInfo struct {
 	Whitelist            []PlayerEntry `json:"whitelist"`
 	Ops                  []PlayerEntry `json:"ops"`
 	Banned               []PlayerEntry `json:"banned"`
+	Message              string        `json:"message,omitempty"`
+	Pending              bool          `json:"pending,omitempty"`
 }
 
 // OfflineUUID generates the standard Minecraft Java Edition UUIDv3 for "OfflinePlayer:<name>".
@@ -59,6 +63,10 @@ func (m *Manager) ReadVerification(id string) (VerificationInfo, error) {
 	dir := ms.dir
 	m.mu.Unlock()
 
+	return readVerificationDir(dir), nil
+}
+
+func readVerificationDir(dir string) VerificationInfo {
 	props, _ := ReadProperties(dir)
 	onlineMode := !strings.EqualFold(props["online-mode"], "false")
 	whitelistOn := strings.EqualFold(props["white-list"], "true")
@@ -71,7 +79,7 @@ func (m *Manager) ReadVerification(id string) (VerificationInfo, error) {
 		Whitelist:            readPlayerList(filepath.Join(dir, "whitelist.json")),
 		Ops:                  readPlayerList(filepath.Join(dir, "ops.json")),
 		Banned:               readPlayerList(filepath.Join(dir, "banned-players.json")),
-	}, nil
+	}
 }
 
 // UpdateVerification updates online-mode / white-list / enforce-secure-profile and reloads whitelist when running.
@@ -92,7 +100,7 @@ func (m *Manager) UpdateVerification(id string, onlineMode, whitelistOn, enforce
 	if err := m.WriteProperties(id, updates); err != nil {
 		return err
 	}
-	if whitelistOn != nil {
+	if whitelistOn != nil && m.IsRunning(id) {
 		if *whitelistOn {
 			_ = m.SendCommand(id, "whitelist on")
 		} else {
@@ -103,25 +111,34 @@ func (m *Manager) UpdateVerification(id string, onlineMode, whitelistOn, enforce
 	return nil
 }
 
-// PlayerAction applies whitelist, op, ban, pardon, or kick actions.
-// While the server is running it uses live console commands; while stopped it updates JSON files directly.
-func (m *Manager) PlayerAction(id, action, username, reason string) error {
+// PlayerAction applies whitelist, op, ban, pardon, or kick actions and returns the updated VerificationInfo.
+// While the server is running it uses live console commands and waits briefly for confirmation;
+// while stopped it updates Minecraft's JSON files directly.
+func (m *Manager) PlayerAction(id, action, username, reason string) (VerificationInfo, error) {
 	u, err := ValidateUsername(username)
 	if err != nil {
-		return err
+		return VerificationInfo{}, err
 	}
 
 	m.mu.Lock()
 	ms, ok := m.servers[id]
 	if !ok {
 		m.mu.Unlock()
-		return fmt.Errorf("server %q not found", id)
+		return VerificationInfo{}, fmt.Errorf("server %q not found", id)
 	}
 	dir := ms.dir
-	running := ms.status == StatusRunning || ms.status == StatusStarting
+	status := ms.status
+	console := ms.console
 	m.mu.Unlock()
 
-	if running {
+	if status == StatusStarting {
+		return VerificationInfo{}, fmt.Errorf("server is still starting — wait until it shows RUNNING, or stop it to edit player lists")
+	}
+	if status == StatusStopping {
+		return VerificationInfo{}, fmt.Errorf("server is stopping — wait a moment and try again")
+	}
+
+	if status == StatusRunning {
 		var cmd string
 		switch action {
 		case "whitelist-add":
@@ -145,30 +162,175 @@ func (m *Manager) PlayerAction(id, action, username, reason string) error {
 				cmd += " " + r
 			}
 		default:
-			return fmt.Errorf("unsupported player action %q", action)
+			return VerificationInfo{}, fmt.Errorf("unsupported player action %q", action)
 		}
-		return m.SendCommand(id, cmd)
+
+		// Subscribe before sending the command so we capture Minecraft's response line.
+		_, logCh, unsub := console.Subscribe()
+		defer unsub()
+
+		if err := m.SendCommand(id, cmd); err != nil {
+			return VerificationInfo{}, err
+		}
+
+		if action == "kick" {
+			info := readVerificationDir(dir)
+			info.Message = fmt.Sprintf("Sent kick command for %s", u)
+			return info, nil
+		}
+
+		return waitForLivePlayerUpdate(dir, action, u, logCh, 4*time.Second)
 	}
 
 	// Offline edits update Minecraft's JSON files directly.
 	switch action {
 	case "whitelist-add":
-		return upsertPlayerList(filepath.Join(dir, "whitelist.json"), PlayerEntry{UUID: OfflineUUID(u), Name: u})
+		err = upsertPlayerList(filepath.Join(dir, "whitelist.json"), PlayerEntry{UUID: OfflineUUID(u), Name: u})
 	case "whitelist-remove":
-		return removePlayerList(filepath.Join(dir, "whitelist.json"), u)
+		err = removePlayerList(filepath.Join(dir, "whitelist.json"), u)
 	case "op":
-		return upsertPlayerList(filepath.Join(dir, "ops.json"), PlayerEntry{UUID: OfflineUUID(u), Name: u, Level: 4})
+		err = upsertPlayerList(filepath.Join(dir, "ops.json"), PlayerEntry{UUID: OfflineUUID(u), Name: u, Level: 4})
 	case "deop":
-		return removePlayerList(filepath.Join(dir, "ops.json"), u)
+		err = removePlayerList(filepath.Join(dir, "ops.json"), u)
 	case "ban":
-		return upsertPlayerList(filepath.Join(dir, "banned-players.json"), PlayerEntry{UUID: OfflineUUID(u), Name: u, Reason: cleanOneLine(reason)})
+		err = upsertPlayerList(filepath.Join(dir, "banned-players.json"), PlayerEntry{UUID: OfflineUUID(u), Name: u, Reason: cleanOneLine(reason)})
 	case "pardon":
-		return removePlayerList(filepath.Join(dir, "banned-players.json"), u)
+		err = removePlayerList(filepath.Join(dir, "banned-players.json"), u)
 	case "kick":
-		return fmt.Errorf("server is not running, so there is nobody online to kick")
+		return VerificationInfo{}, fmt.Errorf("server is not running, so there is nobody online to kick")
 	default:
-		return fmt.Errorf("unsupported player action %q", action)
+		return VerificationInfo{}, fmt.Errorf("unsupported player action %q", action)
 	}
+	if err != nil {
+		return VerificationInfo{}, err
+	}
+	info := readVerificationDir(dir)
+	info.Message = formatActionSuccess(action, u, false)
+	return info, nil
+}
+
+func waitForLivePlayerUpdate(dir, action, username string, logCh <-chan LogEntry, timeout time.Duration) (VerificationInfo, error) {
+	deadline := time.NewTimer(timeout)
+	defer deadline.Stop()
+	poll := time.NewTicker(150 * time.Millisecond)
+	defer poll.Stop()
+
+	expectPresent := action == "whitelist-add" || action == "op" || action == "ban"
+	targetFile := ""
+	switch action {
+	case "whitelist-add", "whitelist-remove":
+		targetFile = filepath.Join(dir, "whitelist.json")
+	case "op", "deop":
+		targetFile = filepath.Join(dir, "ops.json")
+	case "ban", "pardon":
+		targetFile = filepath.Join(dir, "banned-players.json")
+	}
+
+	checkFile := func() bool {
+		if targetFile == "" {
+			return false
+		}
+		found := hasPlayer(readPlayerList(targetFile), username)
+		return found == expectPresent
+	}
+
+	for {
+		if checkFile() {
+			info := readVerificationDir(dir)
+			info.Message = formatActionSuccess(action, username, true)
+			return info, nil
+		}
+		select {
+		case entry, ok := <-logCh:
+			if !ok {
+				continue
+			}
+			if entry.Level == "CMD" {
+				continue
+			}
+			lower := strings.ToLower(entry.Line)
+			if isMinecraftPlayerError(lower) {
+				info := readVerificationDir(dir)
+				hint := ""
+				if info.OnlineMode && (strings.Contains(lower, "does not exist") || strings.Contains(lower, "unknown")) {
+					hint = " (If using TLauncher/offline accounts, turn Online Mode OFF and restart the server first.)"
+				}
+				return VerificationInfo{}, fmt.Errorf("Minecraft rejected %q: %s%s", username, strings.TrimSpace(entry.Line), hint)
+			}
+			if strings.Contains(lower, "already") || strings.Contains(lower, "nothing changed") || strings.Contains(lower, "not whitelisted") || strings.Contains(lower, "not an operator") || strings.Contains(lower, "not banned") {
+				info := readVerificationDir(dir)
+				info.Message = strings.TrimSpace(entry.Line)
+				return info, nil
+			}
+		case <-poll.C:
+			if checkFile() {
+				info := readVerificationDir(dir)
+				info.Message = formatActionSuccess(action, username, true)
+				return info, nil
+			}
+		case <-deadline.C:
+			info := readVerificationDir(dir)
+			if checkFile() {
+				info.Message = formatActionSuccess(action, username, true)
+				return info, nil
+			}
+			info.Pending = true
+			info.Message = fmt.Sprintf("Command sent for %s; waiting for Minecraft to finish updating the list. Check the Console if it does not appear.", username)
+			return info, nil
+		}
+	}
+}
+
+func isMinecraftPlayerError(lowerLine string) bool {
+	for _, pat := range []string{
+		"that player does not exist",
+		"player does not exist",
+		"no player was found",
+		"unknown player",
+		"could not add",
+		"could not ban",
+		"unknown or incomplete command",
+		"incorrect argument for command",
+		"couldn't fetch profile",
+		"failed to fetch profile",
+	} {
+		if strings.Contains(lowerLine, pat) {
+			return true
+		}
+	}
+	return false
+}
+
+func formatActionSuccess(action, username string, live bool) string {
+	suffix := ""
+	if !live {
+		suffix = " (saved offline)"
+	}
+	switch action {
+	case "whitelist-add":
+		return fmt.Sprintf("Added %s to whitelist%s", username, suffix)
+	case "whitelist-remove":
+		return fmt.Sprintf("Removed %s from whitelist%s", username, suffix)
+	case "op":
+		return fmt.Sprintf("Granted OP to %s%s", username, suffix)
+	case "deop":
+		return fmt.Sprintf("Revoked OP from %s%s", username, suffix)
+	case "ban":
+		return fmt.Sprintf("Banned %s%s", username, suffix)
+	case "pardon":
+		return fmt.Sprintf("Unbanned %s%s", username, suffix)
+	default:
+		return fmt.Sprintf("Updated %s%s", username, suffix)
+	}
+}
+
+func hasPlayer(list []PlayerEntry, username string) bool {
+	for _, p := range list {
+		if strings.EqualFold(p.Name, username) {
+			return true
+		}
+	}
+	return false
 }
 
 func readPlayerList(path string) []PlayerEntry {
@@ -176,6 +338,7 @@ func readPlayerList(path string) []PlayerEntry {
 	if err != nil {
 		return []PlayerEntry{}
 	}
+	data = bytes.TrimPrefix(data, []byte{0xEF, 0xBB, 0xBF})
 	var list []PlayerEntry
 	if err := json.Unmarshal(data, &list); err != nil {
 		return []PlayerEntry{}
