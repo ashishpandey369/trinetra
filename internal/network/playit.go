@@ -38,6 +38,7 @@ type PlayitManager struct {
 
 	mu         sync.Mutex
 	cmd        *exec.Cmd
+	doneCh     chan struct{}
 	status     PlayitStatus
 	installing bool
 }
@@ -211,7 +212,9 @@ func (m *PlayitManager) Start() error {
 		m.status.LastError = err.Error()
 		return err
 	}
+	done := make(chan struct{})
 	m.cmd = cmd
+	m.doneCh = done
 	m.status.Running = true
 	m.status.LastError = ""
 	m.status.RecentLogs = nil
@@ -234,22 +237,32 @@ func (m *PlayitManager) Start() error {
 		m.mu.Lock()
 		if m.cmd == cmd {
 			m.cmd = nil
+			m.doneCh = nil
 			m.status.Running = false
 		}
 		m.mu.Unlock()
+		close(done)
 	}()
 	return nil
 }
 
-// Stop terminates the running playit.gg tunnel agent cleanly.
+// Stop terminates the running playit.gg tunnel agent and waits briefly for it to exit cleanly.
 func (m *PlayitManager) Stop() {
 	m.mu.Lock()
 	cmd := m.cmd
+	done := m.doneCh
 	m.cmd = nil
+	m.doneCh = nil
 	m.status.Running = false
 	m.mu.Unlock()
 	if cmd != nil && cmd.Process != nil {
 		_ = cmd.Process.Kill()
+		if done != nil {
+			select {
+			case <-done:
+			case <-time.After(3 * time.Second):
+			}
+		}
 	}
 }
 

@@ -67,31 +67,57 @@ type Options struct {
 }
 
 // File downloads a URL atomically to DestPath, verifying any provided checksum.
+// Retries transient network errors and HTTP 429/502/503/504 up to 3 attempts.
 func File(ctx context.Context, opts Options) error {
 	if err := os.MkdirAll(filepath.Dir(opts.DestPath), 0o755); err != nil {
 		return fmt.Errorf("create target directory: %w", err)
 	}
 
+	var lastErr error
+	for attempt := 0; attempt < 3; attempt++ {
+		if attempt > 0 {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(time.Duration(attempt) * 1200 * time.Millisecond):
+			}
+		}
+		retryable, err := downloadFileOnce(ctx, opts)
+		if err == nil {
+			return nil
+		}
+		lastErr = err
+		if !retryable || ctx.Err() != nil {
+			return err
+		}
+	}
+	return lastErr
+}
+
+func downloadFileOnce(ctx context.Context, opts Options) (bool, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, opts.URL, nil)
 	if err != nil {
-		return err
+		return false, err
 	}
 	req.Header.Set("User-Agent", config.UserAgent)
 
 	resp, err := Client.Do(req)
 	if err != nil {
-		return err
+		return true, err
 	}
 	defer resp.Body.Close()
 
+	if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusBadGateway || resp.StatusCode == http.StatusServiceUnavailable || resp.StatusCode == http.StatusGatewayTimeout {
+		return true, fmt.Errorf("download failed (HTTP %d) for %s", resp.StatusCode, opts.URL)
+	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("download failed (HTTP %d) for %s", resp.StatusCode, opts.URL)
+		return false, fmt.Errorf("download failed (HTTP %d) for %s", resp.StatusCode, opts.URL)
 	}
 
 	tmpPath := opts.DestPath + ".part"
 	out, err := os.Create(tmpPath)
 	if err != nil {
-		return fmt.Errorf("create temp file: %w", err)
+		return false, fmt.Errorf("create temp file: %w", err)
 	}
 	cleanup := true
 	defer func() {
@@ -124,7 +150,7 @@ func File(ctx context.Context, opts Options) error {
 		if n > 0 {
 			if _, wErr := mw.Write(buf[:n]); wErr != nil {
 				_ = out.Close()
-				return fmt.Errorf("write download: %w", wErr)
+				return false, fmt.Errorf("write download: %w", wErr)
 			}
 			downloaded += int64(n)
 			if opts.OnProgress != nil && (time.Since(lastReport) >= 120*time.Millisecond || readErr == io.EOF) {
@@ -137,24 +163,28 @@ func File(ctx context.Context, opts Options) error {
 		}
 		if readErr != nil {
 			_ = out.Close()
-			return fmt.Errorf("read download stream: %w", readErr)
+			return true, fmt.Errorf("read download stream: %w", readErr)
 		}
 	}
 
+	if err := out.Sync(); err != nil {
+		_ = out.Close()
+		return false, fmt.Errorf("flush downloaded file: %w", err)
+	}
 	if err := out.Close(); err != nil {
-		return fmt.Errorf("close downloaded file: %w", err)
+		return false, fmt.Errorf("close downloaded file: %w", err)
 	}
 
 	if h1 != nil {
 		got := hex.EncodeToString(h1.Sum(nil))
 		if !strings.EqualFold(got, opts.ExpectedSHA1) {
-			return fmt.Errorf("SHA-1 checksum mismatch: got %s, expected %s", got, opts.ExpectedSHA1)
+			return true, fmt.Errorf("SHA-1 checksum mismatch: got %s, expected %s", got, opts.ExpectedSHA1)
 		}
 	}
 	if h256 != nil {
 		got := hex.EncodeToString(h256.Sum(nil))
 		if !strings.EqualFold(got, opts.ExpectedSHA256) {
-			return fmt.Errorf("SHA-256 checksum mismatch: got %s, expected %s", got, opts.ExpectedSHA256)
+			return true, fmt.Errorf("SHA-256 checksum mismatch: got %s, expected %s", got, opts.ExpectedSHA256)
 		}
 	}
 
@@ -163,8 +193,8 @@ func File(ctx context.Context, opts Options) error {
 	}
 
 	if err := os.Rename(tmpPath, opts.DestPath); err != nil {
-		return fmt.Errorf("finalize download: %w", err)
+		return false, fmt.Errorf("finalize download: %w", err)
 	}
 	cleanup = false
-	return nil
+	return false, nil
 }

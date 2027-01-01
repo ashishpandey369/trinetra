@@ -405,7 +405,7 @@ func writePlayerList(path string, list []PlayerEntry) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, data, 0o644)
+	return writeFileAtomic(path, data, 0o644)
 }
 
 func boolStr(b bool) string {

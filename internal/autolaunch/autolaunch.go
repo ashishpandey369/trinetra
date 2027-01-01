@@ -141,7 +141,22 @@ func (m *Manager) saveLocked() error {
 		return err
 	}
 	tmp := m.stateFile + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o644); err != nil {
+	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o644)
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(tmp)
 		return err
 	}
 	return os.Rename(tmp, m.stateFile)
@@ -235,9 +250,6 @@ func (m *Manager) Add(r Rule) (RuleView, error) {
 	r.ID = newID()
 	r.Enabled = true
 	r.CreatedAt = time.Now()
-	if !r.Notify {
-		r.Notify = true
-	}
 
 	m.mu.Lock()
 	m.rules = append(m.rules, r)
@@ -498,6 +510,10 @@ func (m *Manager) triggerRule(r Rule, reason string) {
 	if m.hooks.BeforeStart != nil {
 		if err := m.hooks.BeforeStart(r.ServerID, reason); err != nil {
 			m.recordRuleError(r.ID, err.Error())
+			if r.Notify && m.notifier != nil {
+				m.notifier.Emit("error", "Auto-Launch Stopped (World Sync)", fmt.Sprintf("Did not start %s to protect your world: %v", r.ServerName, err), r.ServerID)
+			}
+			return
 		}
 	}
 

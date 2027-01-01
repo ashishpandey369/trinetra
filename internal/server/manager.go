@@ -191,8 +191,12 @@ func (m *Manager) loadState() error {
 			status:  StatusStopped,
 			console: NewConsoleBuffer(2000),
 		}
-		if _, err := os.Stat(filepath.Join(dir, "server.jar")); err != nil {
-			ms.errorMessage = "server.jar missing — reinstall or recreate server"
+		if info, err := os.Stat(filepath.Join(dir, "server.jar")); err != nil || info.Size() == 0 {
+			if err == nil && info.Size() == 0 {
+				ms.errorMessage = "server.jar is empty/corrupted — reinstall or recreate server"
+			} else {
+				ms.errorMessage = "server.jar missing — reinstall or recreate server"
+			}
 			ms.status = StatusError
 		}
 		m.servers[cfg.ID] = ms
@@ -212,11 +216,7 @@ func (m *Manager) saveStateLocked() error {
 	if err != nil {
 		return err
 	}
-	tmp := m.paths.StateFile + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o644); err != nil {
-		return err
-	}
-	return os.Rename(tmp, m.paths.StateFile)
+	return writeFileAtomic(m.paths.StateFile, data, 0o644)
 }
 
 func (m *Manager) buildViewLocked(ms *managedServer, localIPs []string) View {
@@ -1100,10 +1100,14 @@ func (m *Manager) ShutdownAll(timeout time.Duration) {
 		_ = m.Stop(id)
 	}
 	deadline := time.After(timeout)
-	for _, ch := range chans {
+	for i, ch := range chans {
 		select {
 		case <-ch:
 		case <-deadline:
+			// Force-kill any servers still stuck past timeout so exit/update releases ports cleanly.
+			for _, id := range ids[i:] {
+				_ = m.Kill(id)
+			}
 			return
 		}
 	}
