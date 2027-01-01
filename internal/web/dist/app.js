@@ -761,6 +761,7 @@
       btn.addEventListener('click', () => {
         $('auto-app-name').value = app.name;
         $('auto-app-process').value = app.processName;
+        $('auto-app-exec').value = app.execPath || '';
         renderInstalledApps();
       });
 
@@ -839,6 +840,24 @@
 
         const actions = document.createElement('div');
         actions.className = 'rule-actions';
+        if (r.mode === 'app') {
+          const launchBtn = document.createElement('button');
+          launchBtn.type = 'button';
+          launchBtn.className = 'btn btn-primary btn-sm';
+          launchBtn.textContent = 'Launch Both';
+          launchBtn.title = `Start ${r.appName} and ${r.serverName || r.serverId} together`;
+          launchBtn.addEventListener('click', async () => {
+            try {
+              await api(`/api/autolaunch/${encodeURIComponent(r.id)}/launch`, { method: 'POST' });
+              toast(`Launching ${r.appName} + ${r.serverName || r.serverId}!`, 'success');
+              refreshServers();
+              refreshAutoLaunchRules();
+            } catch (err) {
+              toast(err.message, 'error');
+            }
+          });
+          actions.appendChild(launchBtn);
+        }
         const toggleBtn = document.createElement('button');
         toggleBtn.type = 'button';
         toggleBtn.className = 'btn btn-secondary btn-sm';
@@ -1428,6 +1447,7 @@
       if (state.autoMode === 'app') {
         payload.appName = $('auto-app-name').value.trim();
         payload.processName = $('auto-app-process').value.trim() || payload.appName;
+        payload.execPath = $('auto-app-exec').value.trim();
       } else {
         payload.address = $('auto-address-input').value.trim();
         payload.wakeOnPing = $('auto-wake-on-ping').checked;

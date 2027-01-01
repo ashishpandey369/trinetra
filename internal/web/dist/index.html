@@ -622,10 +622,15 @@
               <input type="text" id="auto-app-name" placeholder="e.g. TLauncher">
             </label>
             <label class="field">
-              <span>Process / Executable Name</span>
-              <input type="text" id="auto-app-process" placeholder="e.g. tlauncher.exe or whatsapp">
+              <span>Process / Match Name</span>
+              <input type="text" id="auto-app-process" placeholder="e.g. tlauncher or whatsapp">
             </label>
           </div>
+          <label class="field">
+            <span>App Executable / Shortcut Path (optional — used for Launch App + Server)</span>
+            <input type="text" id="auto-app-exec" placeholder="Auto-filled when you pick an app above (or paste full path to .exe / .lnk)">
+            <small class="muted-text">Tip: MineHost detects <strong>TLauncher</strong> (even when it runs inside <code>javaw.exe</code>) and Store apps like <strong>WhatsApp</strong> via window title automatically.</small>
+          </label>
         </div>
 
         <!-- Mode: Launch by Address -->
