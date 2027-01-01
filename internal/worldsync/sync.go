@@ -452,6 +452,31 @@ func (m *Manager) AutoPushOnAppClose(serverID string) error {
 	return err
 }
 
+// TestConnection verifies credentials & read/write access on the configured cloud provider.
+// If override is non-nil, it tests the provided settings (falling back to saved secrets when blank).
+func (m *Manager) TestConnection(ctx context.Context, serverID string, override *Config) error {
+	m.mu.Lock()
+	cfg := m.store.Servers[serverID]
+	if override != nil {
+		merged := *override
+		merged.ServerID = serverID
+		if merged.WebDAVPass == "" {
+			merged.WebDAVPass = cfg.WebDAVPass
+		}
+		if merged.GitHubToken == "" {
+			merged.GitHubToken = cfg.GitHubToken
+		}
+		cfg = merged
+	}
+	m.mu.Unlock()
+
+	prov, err := buildProvider(cfg)
+	if err != nil {
+		return err
+	}
+	return prov.Test(ctx)
+}
+
 func (m *Manager) setPhase(serverID, phase string) {
 	m.mu.Lock()
 	m.busy[serverID] = phase

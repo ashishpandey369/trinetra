@@ -27,6 +27,7 @@ type Provider interface {
 	WriteLock(ctx context.Context, lock LockInfo) error
 	UploadBundle(ctx context.Context, localZipPath string) error
 	DownloadBundle(ctx context.Context, destZipPath string) error
+	Test(ctx context.Context) error
 }
 
 // buildProvider instantiates the selected storage backend from Config.
@@ -130,6 +131,19 @@ func (p *folderProvider) DownloadBundle(ctx context.Context, destZipPath string)
 		return fmt.Errorf("world bundle not found in shared folder: %s", src)
 	}
 	return copyFile(src, destZipPath)
+}
+
+func (p *folderProvider) Test(ctx context.Context) error {
+	_ = ctx
+	if err := os.MkdirAll(p.dir, 0o755); err != nil {
+		return err
+	}
+	probe := filepath.Join(p.dir, ".minehost-write-test")
+	if err := os.WriteFile(probe, []byte("ok"), 0o644); err != nil {
+		return fmt.Errorf("folder is not writable: %w", err)
+	}
+	_ = os.Remove(probe)
+	return nil
 }
 
 // --- 2. WebDAV Provider (Direct HTTPS — Koofr, Nextcloud, OwnCloud, pCloud, Box, etc. — zero extra apps!) ---
@@ -236,6 +250,36 @@ func (p *webdavProvider) DownloadBundle(ctx context.Context, destZipPath string)
 		return fmt.Errorf("WebDAV download failed (HTTP %d)", resp.StatusCode)
 	}
 	return writeToFile(destZipPath, resp.Body)
+}
+
+func (p *webdavProvider) Test(ctx context.Context) error {
+	rctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	// Ensure folder exists (201 Created or 405 Method Not Allowed when already present).
+	if mkResp, err := p.do(rctx, "MKCOL", p.baseURL, nil, 0); err == nil {
+		code := mkResp.StatusCode
+		_ = mkResp.Body.Close()
+		if code == http.StatusUnauthorized || code == http.StatusForbidden {
+			return fmt.Errorf("login failed (HTTP %d) — check your Koofr email and App Password (not your main password)", code)
+		}
+	}
+	probeURL := p.fileURL(".minehost-check")
+	putResp, err := p.do(rctx, http.MethodPut, probeURL, strings.NewReader("ok"), 2)
+	if err != nil {
+		return fmt.Errorf("could not reach WebDAV server: %w", err)
+	}
+	code := putResp.StatusCode
+	_ = putResp.Body.Close()
+	if code == http.StatusUnauthorized || code == http.StatusForbidden {
+		return fmt.Errorf("login failed (HTTP %d) — verify your email & generated App Password", code)
+	}
+	if code < 200 || code >= 300 {
+		return fmt.Errorf("WebDAV write test failed (HTTP %d) — check the folder URL", code)
+	}
+	if delResp, err := p.do(rctx, http.MethodDelete, probeURL, nil, -1); err == nil {
+		_ = delResp.Body.Close()
+	}
+	return nil
 }
 
 // --- 3. GitHub Releases Slot Provider (Zero extra apps, up to 2 GB per file, overwrites 1 release tag!) ---
@@ -421,6 +465,20 @@ func (p *githubReleaseProvider) DownloadBundle(ctx context.Context, destZipPath 
 	}
 	defer rc.Close()
 	return writeToFile(destZipPath, rc)
+}
+
+func (p *githubReleaseProvider) Test(ctx context.Context) error {
+	rctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	resp, err := p.apiDo(rctx, http.MethodGet, fmt.Sprintf("https://api.github.com/repos/%s", p.repo), nil, "", -1)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return fmt.Errorf("GitHub repo check failed (HTTP %d) — verify owner/repo and token scope", resp.StatusCode)
+	}
+	return nil
 }
 
 func copyFile(src, dst string) error {
