@@ -54,18 +54,21 @@ type Config struct {
 // View is the API-friendly snapshot of a server including live status and progress.
 type View struct {
 	Config
-	Dir           string   `json:"dir"`
-	Status        Status   `json:"status"`
-	PID           int      `json:"pid,omitempty"`
-	StartedAt     *string  `json:"startedAt,omitempty"`
-	SetupPhase    string   `json:"setupPhase,omitempty"`
-	SetupBytes    int64    `json:"setupBytes,omitempty"`
-	SetupTotal    int64    `json:"setupTotal,omitempty"`
-	ErrorMessage  string   `json:"errorMessage,omitempty"`
-	LocalIPs      []string `json:"localIps"`
-	JoinLocal     string   `json:"joinLocal"`
-	JoinLAN       string   `json:"joinLan,omitempty"`
-	HasServerJar  bool     `json:"hasServerJar"`
+	Dir              string   `json:"dir"`
+	DirSizeBytes     int64    `json:"dirSizeBytes"`
+	Status           Status   `json:"status"`
+	PID              int      `json:"pid,omitempty"`
+	StartedAt        *string  `json:"startedAt,omitempty"`
+	SetupPhase       string   `json:"setupPhase,omitempty"`
+	SetupBytes       int64    `json:"setupBytes,omitempty"`
+	SetupTotal       int64    `json:"setupTotal,omitempty"`
+	ErrorMessage     string   `json:"errorMessage,omitempty"`
+	LocalIPs         []string `json:"localIps"`
+	JoinLocal        string   `json:"joinLocal"`
+	JoinLAN          string   `json:"joinLan,omitempty"`
+	HasServerJar     bool     `json:"hasServerJar"`
+	OnlineMode       bool     `json:"onlineMode"`
+	WhitelistEnabled bool     `json:"whitelistEnabled"`
 }
 
 // CreateRequest captures user input from the Create Server wizard.
@@ -94,6 +97,9 @@ type managedServer struct {
 	doneCh       chan struct{}
 }
 
+// EventCallback receives server lifecycle notifications (online, stopped, error, ready).
+type EventCallback func(level, title, message, serverID string)
+
 // Manager coordinates all Minecraft server instances owned by MineHost.
 type Manager struct {
 	paths   *config.Paths
@@ -102,6 +108,23 @@ type Manager struct {
 
 	mu      sync.Mutex
 	servers map[string]*managedServer
+	onEvent EventCallback
+}
+
+// SetEventCallback registers a listener for server lifecycle notifications.
+func (m *Manager) SetEventCallback(cb EventCallback) {
+	m.mu.Lock()
+	m.onEvent = cb
+	m.mu.Unlock()
+}
+
+func (m *Manager) emitEvent(level, title, message, serverID string) {
+	m.mu.Lock()
+	cb := m.onEvent
+	m.mu.Unlock()
+	if cb != nil {
+		cb(level, title, message, serverID)
+	}
 }
 
 // NewManager creates a server manager and loads any previously saved servers from disk.
@@ -216,6 +239,16 @@ func (m *Manager) buildViewLocked(ms *managedServer, localIPs []string) View {
 	if _, err := os.Stat(filepath.Join(ms.dir, "server.jar")); err == nil {
 		v.HasServerJar = true
 	}
+	v.OnlineMode = true
+	if props, err := ReadProperties(ms.dir); err == nil {
+		if strings.EqualFold(props["online-mode"], "false") {
+			v.OnlineMode = false
+		}
+		if strings.EqualFold(props["white-list"], "true") {
+			v.WhitelistEnabled = true
+		}
+	}
+	v.DirSizeBytes = CalcDirSize(ms.dir)
 	return v
 }
 
@@ -343,8 +376,11 @@ func (m *Manager) installServerAsync(ms *managedServer, motd string) {
 		ms.setupBytes = 0
 		ms.setupTotal = 0
 		ms.errorMessage = err.Error()
+		srvName := ms.cfg.Name
+		srvID := ms.cfg.ID
 		m.mu.Unlock()
 		ms.console.Append("ERROR", "Setup failed: "+err.Error())
+		m.emitEvent("error", "Server Setup Failed", fmt.Sprintf("%s: %s", srvName, err.Error()), srvID)
 	}
 
 	// 1. Resolve official server download metadata & required Java major version.
@@ -412,8 +448,10 @@ func (m *Manager) installServerAsync(ms *managedServer, motd string) {
 
 	if ms.cfg.EULAAccepted {
 		ms.console.Append("SYSTEM", "Server is ready! Click Start to launch.")
+		m.emitEvent("success", "Server Ready", fmt.Sprintf("%s (%s) is downloaded and ready to start!", ms.cfg.Name, ms.cfg.BuildLabel), ms.cfg.ID)
 	} else {
 		ms.console.Append("WARN", "Server is ready, but the Minecraft EULA has not been accepted yet.")
+		m.emitEvent("warn", "Action Needed: Accept EULA", fmt.Sprintf("%s is ready, accept the Minecraft EULA to start it.", ms.cfg.Name), ms.cfg.ID)
 	}
 }
 
@@ -631,11 +669,19 @@ func (m *Manager) Start(id string) error {
 			level := DetectLogLevel(line)
 			ms.console.Append(level, line)
 			if strings.Contains(line, "Done (") && strings.Contains(line, "! For help, type \"help\"") {
+				var notifyName, notifyID string
+				var notifyPort int
 				m.mu.Lock()
 				if ms.status == StatusStarting {
 					ms.status = StatusRunning
+					notifyName = ms.cfg.Name
+					notifyID = ms.cfg.ID
+					notifyPort = ms.cfg.Port
 				}
 				m.mu.Unlock()
+				if notifyID != "" {
+					m.emitEvent("success", "Server is ONLINE", fmt.Sprintf("%s is ready at localhost:%d", notifyName, notifyPort), notifyID)
+				}
 			}
 		}
 	}
@@ -645,21 +691,30 @@ func (m *Manager) Start(id string) error {
 	go func() {
 		wg.Wait()
 		err := cmd.Wait()
+		var evLevel, evTitle, evMsg, evID string
 		m.mu.Lock()
 		prevStatus := ms.status
 		ms.cmd = nil
 		ms.stdin = nil
 		ms.startedAt = nil
+		evID = ms.cfg.ID
 		if err != nil && prevStatus != StatusStopping {
 			ms.status = StatusError
 			ms.errorMessage = fmt.Sprintf("server exited with error: %v", err)
 			ms.console.Append("ERROR", ms.errorMessage)
+			evLevel = "error"
+			evTitle = "Server Crashed"
+			evMsg = fmt.Sprintf("%s stopped unexpectedly: %v", ms.cfg.Name, err)
 		} else {
 			ms.status = StatusStopped
 			ms.console.Append("SYSTEM", "Server stopped.")
+			evLevel = "info"
+			evTitle = "Server Stopped"
+			evMsg = fmt.Sprintf("%s has shut down cleanly.", ms.cfg.Name)
 		}
 		close(doneCh)
 		m.mu.Unlock()
+		m.emitEvent(evLevel, evTitle, evMsg, evID)
 	}()
 
 	return nil
@@ -781,28 +836,82 @@ func (m *Manager) Restart(id string) error {
 	return m.Start(id)
 }
 
-// Delete stops (if needed) and removes a server and all of its files.
-func (m *Manager) Delete(id string) error {
+// IsRunning returns true if the server is currently starting, running, or stopping.
+func (m *Manager) IsRunning(id string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	ms, ok := m.servers[id]
+	if !ok {
+		return false
+	}
+	return ms.status == StatusRunning || ms.status == StatusStarting || ms.status == StatusStopping
+}
+
+// Name returns the display name of a server, or empty string if not found.
+func (m *Manager) Name(id string) string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	ms, ok := m.servers[id]
+	if !ok {
+		return ""
+	}
+	return ms.cfg.Name
+}
+
+// Delete removes a server and ALL of its generated files (worlds, plugins, mods, logs, JAR, configs).
+// When force is true, a running server is stopped first before deleting its folder.
+func (m *Manager) Delete(id string, force bool) (int64, error) {
 	m.mu.Lock()
 	ms, ok := m.servers[id]
 	if !ok {
 		m.mu.Unlock()
-		return fmt.Errorf("server %q not found", id)
+		return 0, fmt.Errorf("server %q not found", id)
 	}
 	if ms.status == StatusInstalling {
 		m.mu.Unlock()
-		return fmt.Errorf("cannot delete while installation is in progress")
+		return 0, fmt.Errorf("cannot delete while installation is in progress")
 	}
-	if ms.status == StatusRunning || ms.status == StatusStarting || ms.status == StatusStopping {
-		m.mu.Unlock()
-		return fmt.Errorf("please stop the server before deleting it")
-	}
+	running := ms.status == StatusRunning || ms.status == StatusStarting || ms.status == StatusStopping
+	doneCh := ms.doneCh
 	dir := ms.dir
+	m.mu.Unlock()
+
+	if running {
+		if !force {
+			return 0, fmt.Errorf("please stop the server before deleting it")
+		}
+		_ = m.Stop(id)
+		if doneCh != nil {
+			select {
+			case <-doneCh:
+			case <-time.After(15 * time.Second):
+				_ = m.Kill(id)
+				select {
+				case <-doneCh:
+				case <-time.After(5 * time.Second):
+				}
+			}
+		}
+	}
+
+	// Safety guard: ensure we only ever delete a directory strictly inside ServersDir.
+	cleanBase := filepath.Clean(m.paths.ServersDir)
+	cleanTarget := filepath.Clean(dir)
+	if cleanTarget == cleanBase || !strings.HasPrefix(cleanTarget, cleanBase+string(os.PathSeparator)) {
+		return 0, fmt.Errorf("refusing to delete unsafe path: %s", cleanTarget)
+	}
+
+	freed := CalcDirSize(cleanTarget)
+
+	m.mu.Lock()
 	delete(m.servers, id)
 	_ = m.saveStateLocked()
 	m.mu.Unlock()
 
-	return os.RemoveAll(dir)
+	if err := os.RemoveAll(cleanTarget); err != nil {
+		return 0, fmt.Errorf("delete server files: %w", err)
+	}
+	return freed, nil
 }
 
 // Console returns the live ConsoleBuffer for a server.
