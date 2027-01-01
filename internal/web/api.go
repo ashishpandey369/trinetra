@@ -21,6 +21,7 @@ import (
 	"minehost/internal/config"
 	"minehost/internal/download"
 	"minehost/internal/java"
+	"minehost/internal/network"
 	"minehost/internal/notify"
 	"minehost/internal/server"
 	"minehost/internal/updater"
@@ -47,6 +48,8 @@ type Handler struct {
 	autoLaunchMgr *autolaunch.Manager
 	notifier      *notify.Center
 	updateMgr     *updater.Manager
+	upnpMgr       *network.UPnPManager
+	playitMgr     *network.PlayitManager
 	mux           *http.ServeMux
 
 	javaMu    sync.Mutex
@@ -62,6 +65,8 @@ func NewHandler(
 	autoMgr *autolaunch.Manager,
 	notifier *notify.Center,
 	updateMgr *updater.Manager,
+	upnpMgr *network.UPnPManager,
+	playitMgr *network.PlayitManager,
 ) (http.Handler, error) {
 	h := &Handler{
 		paths:         paths,
@@ -71,10 +76,18 @@ func NewHandler(
 		autoLaunchMgr: autoMgr,
 		notifier:      notifier,
 		updateMgr:     updateMgr,
+		upnpMgr:       upnpMgr,
+		playitMgr:     playitMgr,
 		mux:           http.NewServeMux(),
 	}
 
 	h.mux.HandleFunc("GET /api/info", h.handleInfo)
+	h.mux.HandleFunc("GET /api/internet/status", h.handleInternetStatus)
+	h.mux.HandleFunc("POST /api/internet/upnp/open", h.handleUPnPOpen)
+	h.mux.HandleFunc("POST /api/internet/upnp/close", h.handleUPnPClose)
+	h.mux.HandleFunc("POST /api/internet/playit/install", h.handlePlayitInstall)
+	h.mux.HandleFunc("POST /api/internet/playit/start", h.handlePlayitStart)
+	h.mux.HandleFunc("POST /api/internet/playit/stop", h.handlePlayitStop)
 	h.mux.HandleFunc("GET /api/update/status", h.handleUpdateStatus)
 	h.mux.HandleFunc("POST /api/update/check", h.handleUpdateCheck)
 	h.mux.HandleFunc("POST /api/update/install", h.handleUpdateInstall)
@@ -233,6 +246,93 @@ func (h *Handler) handlePublicIP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"ip": ipStr})
+}
+
+func (h *Handler) handleInternetStatus(w http.ResponseWriter, r *http.Request) {
+	var upnpSt network.UPnPStatus
+	var playitSt network.PlayitStatus
+	if h.upnpMgr != nil {
+		upnpSt = h.upnpMgr.Status()
+	}
+	if h.playitMgr != nil {
+		playitSt = h.playitMgr.Status()
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"upnp":   upnpSt,
+		"playit": playitSt,
+	})
+}
+
+func (h *Handler) handleUPnPOpen(w http.ResponseWriter, r *http.Request) {
+	if h.upnpMgr == nil {
+		writeError(w, http.StatusServiceUnavailable, "UPnP unavailable")
+		return
+	}
+	var body struct {
+		Port int    `json:"port"`
+		Name string `json:"name"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON body")
+		return
+	}
+	st, err := h.upnpMgr.OpenPort(r.Context(), body.Port, body.Name)
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error(), "upnp": st})
+		return
+	}
+	if h.notifier != nil {
+		h.notifier.Emit("success", "UPnP Port Opened", fmt.Sprintf("Port %d forwarded (%s)", st.Port, st.Address), "")
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"upnp": st})
+}
+
+func (h *Handler) handleUPnPClose(w http.ResponseWriter, r *http.Request) {
+	if h.upnpMgr == nil {
+		writeError(w, http.StatusServiceUnavailable, "UPnP unavailable")
+		return
+	}
+	var body struct {
+		Port int `json:"port"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&body)
+	st, err := h.upnpMgr.ClosePort(r.Context(), body.Port)
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error(), "upnp": st})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"upnp": st})
+}
+
+func (h *Handler) handlePlayitInstall(w http.ResponseWriter, r *http.Request) {
+	if h.playitMgr == nil {
+		writeError(w, http.StatusServiceUnavailable, "playit.gg unavailable")
+		return
+	}
+	if err := h.playitMgr.Install(); err != nil {
+		writeError(w, http.StatusConflict, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]any{"playit": h.playitMgr.Status()})
+}
+
+func (h *Handler) handlePlayitStart(w http.ResponseWriter, r *http.Request) {
+	if h.playitMgr == nil {
+		writeError(w, http.StatusServiceUnavailable, "playit.gg unavailable")
+		return
+	}
+	if err := h.playitMgr.Start(); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"playit": h.playitMgr.Status()})
+}
+
+func (h *Handler) handlePlayitStop(w http.ResponseWriter, r *http.Request) {
+	if h.playitMgr != nil {
+		h.playitMgr.Stop()
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"playit": h.playitMgr.Status()})
 }
 
 func (h *Handler) handleInstallShortcut(w http.ResponseWriter, r *http.Request) {

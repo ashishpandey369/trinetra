@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 	"time"
 
@@ -16,6 +17,7 @@ import (
 	"minehost/internal/catalog"
 	"minehost/internal/config"
 	"minehost/internal/java"
+	"minehost/internal/network"
 	"minehost/internal/notify"
 	"minehost/internal/server"
 	"minehost/internal/updater"
@@ -77,9 +79,13 @@ func main() {
 	}
 	autoMgr.Start()
 
+	upnpMgr := network.NewUPnPManager()
+	playitMgr := network.NewPlayitManager(filepath.Join(paths.DataDir, "bin"))
+
 	var httpSrv *http.Server
 	updateMgr := updater.NewManager(config.RepoOwner, config.RepoName, config.AppVersion, notifier, func() {
 		autoMgr.Stop()
+		playitMgr.Stop()
 		serverMgr.ShutdownAll(20 * time.Second)
 		if httpSrv != nil {
 			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
@@ -88,7 +94,7 @@ func main() {
 		}
 	})
 
-	handler, err := web.NewHandler(paths, javaMgr, cat, serverMgr, autoMgr, notifier, updateMgr)
+	handler, err := web.NewHandler(paths, javaMgr, cat, serverMgr, autoMgr, notifier, updateMgr, upnpMgr, playitMgr)
 	if err != nil {
 		log.Fatalf("Failed to initialize web dashboard: %v", err)
 	}
@@ -130,6 +136,7 @@ func main() {
 
 	fmt.Println("\nShutting down MineHost and saving running servers…")
 	autoMgr.Stop()
+	playitMgr.Stop()
 	serverMgr.ShutdownAll(30 * time.Second)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
