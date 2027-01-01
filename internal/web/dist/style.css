@@ -1354,6 +1354,7 @@ input:focus, select:focus, textarea:focus, button:focus-visible {
   cursor: pointer;
   transition: background 0.12s, border-color 0.12s, opacity 0.12s;
   white-space: nowrap;
+  text-decoration: none;
 }
 
 .btn:disabled {

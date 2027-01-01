@@ -423,6 +423,10 @@
                     <span><strong>Koofr (10 GB Free)</strong> or Any WebDAV Cloud Drive</span>
                     <button type="button" id="btn-sync-koofr-preset" class="chip-btn">Fill Koofr URL</button>
                   </div>
+                  <div class="inline-actions-row" style="margin:6px 0 8px">
+                    <a href="https://koofr.net" target="_blank" rel="noopener noreferrer" class="btn btn-primary btn-sm">Click Here to Create Account</a>
+                    <a href="https://app.koofr.net/app/admin/preferences/password" target="_blank" rel="noopener noreferrer" class="btn btn-secondary btn-sm">Get App Password</a>
+                  </div>
                   <label class="field">
                     <span>WebDAV Folder URL</span>
                     <input type="text" id="sync-webdav-url" placeholder="https://app.koofr.net/dav/Koofr/MineHost-SMP">
@@ -938,30 +942,41 @@
           </div>
         </fieldset>
 
-        <details class="verify-guide">
-          <summary>Optional: One-Time Koofr Cloud Sync Setup (10 GB Free · Auto Push/Pull)</summary>
-          <p class="muted-text" style="margin:8px 0">Connect Koofr once so closing TLauncher <strong>auto-pushes your world</strong> and opening TLauncher <strong>auto-pulls your friend's latest world</strong> — no extra apps needed!</p>
-          <ol>
-            <li>Sign up free at <a href="https://koofr.net" target="_blank" rel="noopener noreferrer">koofr.net</a> and create a folder (e.g. <code>MineHost-SMP</code>).</li>
-            <li>Open <a href="https://app.koofr.net/app/admin/preferences/password" target="_blank" rel="noopener noreferrer">Koofr → Preferences → Password</a> → <strong>App passwords</strong> → generate one named <code>MineHost</code>.</li>
-            <li>Enter these 3 values below (saved permanently on disk — one-time setup!):</li>
-          </ol>
-          <div class="form-grid" style="margin-top:8px">
-            <label class="field">
-              <span>Koofr Email</span>
-              <input type="text" id="create-koofr-email" placeholder="you@gmail.com" autocomplete="off">
-            </label>
-            <label class="field">
-              <span>Koofr App Password</span>
-              <input type="password" id="create-koofr-pass" placeholder="From App passwords → Generate" autocomplete="off">
-            </label>
+        <div class="verify-guide koofr-setup-card">
+          <div class="field-row">
+            <div>
+              <strong>Optional: One-Time Koofr Cloud Sync Setup (10 GB Free)</strong>
+              <p class="muted-text" style="margin:4px 0 0">Auto-push your world when closing TLauncher and auto-pull when your friend opens theirs — no extra apps needed.</p>
+            </div>
           </div>
-          <label class="field" style="margin-top:8px">
-            <span>Koofr Folder Name</span>
-            <input type="text" id="create-koofr-folder" value="MineHost-SMP" placeholder="MineHost-SMP" autocomplete="off">
-            <small class="muted-text">URL used: <code id="create-koofr-url-preview">https://app.koofr.net/dav/Koofr/MineHost-SMP</code></small>
-          </label>
-        </details>
+          <div class="inline-actions-row" style="margin:10px 0">
+            <a href="https://koofr.net" target="_blank" rel="noopener noreferrer" class="btn btn-primary btn-sm">Click Here to Create Account</a>
+            <a href="https://app.koofr.net/app/admin/preferences/password" target="_blank" rel="noopener noreferrer" class="btn btn-secondary btn-sm">Get App Password</a>
+          </div>
+          <details>
+            <summary>Already created an account? Enter your 3 one-time values</summary>
+            <ol>
+              <li>Create a folder in Koofr (e.g. <code>MineHost-SMP</code>).</li>
+              <li>Click <strong>Get App Password</strong> above → <strong>App passwords</strong> → name it <code>MineHost</code> → click <strong>Generate</strong>.</li>
+              <li>Enter these 3 values below (saved permanently on disk — one-time setup!):</li>
+            </ol>
+            <div class="form-grid" style="margin-top:8px">
+              <label class="field">
+                <span>Koofr Email</span>
+                <input type="text" id="create-koofr-email" placeholder="you@gmail.com" autocomplete="off">
+              </label>
+              <label class="field">
+                <span>Koofr App Password</span>
+                <input type="password" id="create-koofr-pass" placeholder="From App passwords → Generate" autocomplete="off">
+              </label>
+            </div>
+            <label class="field" style="margin-top:8px">
+              <span>Koofr Folder Name</span>
+              <input type="text" id="create-koofr-folder" value="MineHost-SMP" placeholder="MineHost-SMP" autocomplete="off">
+              <small class="muted-text">URL used: <code id="create-koofr-url-preview">https://app.koofr.net/dav/Koofr/MineHost-SMP</code></small>
+            </label>
+          </details>
+        </div>
 
         <label class="eula-check">
           <input type="checkbox" id="create-eula" checked>
