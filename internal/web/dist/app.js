@@ -227,6 +227,12 @@
       const portSpan = document.createElement('span');
       portSpan.textContent = `:${srv.port}`;
       sub.append(typeSpan, portSpan);
+      if (srv.status === 'running' && srv.stats) {
+        const onl = document.createElement('span');
+        onl.style.color = '#6ee7a8';
+        onl.textContent = `${srv.stats.onlineCount || 0}/${srv.stats.maxPlayers || 20} online`;
+        sub.appendChild(onl);
+      }
 
       btn.append(top, sub);
       list.appendChild(btn);
@@ -276,6 +282,23 @@
     $('srv-java-badge').textContent = `Java ${srv.javaMajor || '?'}`;
     $('srv-mem-badge').textContent = `${srv.memoryMB} MB RAM`;
     $('srv-size-badge').textContent = formatBytes(srv.dirSizeBytes);
+
+    const stats = srv.stats || {};
+    const showLiveStats = srv.status === 'running' || srv.status === 'starting' || srv.status === 'stopping';
+    $('srv-live-stats').classList.toggle('hidden', !showLiveStats);
+    if (showLiveStats) {
+      $('stat-cpu').textContent = `${(stats.cpuPercent || 0).toFixed(1)}%`;
+      $('stat-ram').textContent = `${stats.memoryRssMB || 0} / ${stats.memoryLimitMB || srv.memoryMB} MB`;
+      $('stat-uptime').textContent = formatDuration(stats.uptimeSeconds || 0);
+      $('stat-online').textContent = `${stats.onlineCount || 0} / ${stats.maxPlayers || 20}`;
+      if (stats.tps) {
+        $('stat-tps').textContent = stats.tps;
+        $('stat-tps-wrap').classList.remove('hidden');
+      } else {
+        $('stat-tps-wrap').classList.add('hidden');
+      }
+    }
+    renderOnlinePlayers(srv);
 
     const pidBadge = $('srv-pid-badge');
     if (srv.pid) {
@@ -407,6 +430,69 @@
       loadPlayers(srv.id);
     } else if (tabName === 'settings') {
       syncSettingsForm();
+    }
+  }
+
+  function formatDuration(sec) {
+    if (!sec || sec < 0) return '0s';
+    const h = Math.floor(sec / 3600);
+    const m = Math.floor((sec % 3600) / 60);
+    const s = sec % 60;
+    if (h > 0) return `${h}h ${m}m`;
+    if (m > 0) return `${m}m ${s}s`;
+    return `${s}s`;
+  }
+
+  function renderOnlinePlayers(srv) {
+    const box = $('list-online-players');
+    if (!box) return;
+    const stats = srv.stats || {};
+    const players = stats.onlinePlayers || [];
+    $('online-players-count').textContent = `${players.length} / ${stats.maxPlayers || 20}`;
+    box.replaceChildren();
+    if (srv.status !== 'running') {
+      const p = document.createElement('p');
+      p.className = 'muted-text';
+      p.textContent = 'Start the server to see players connected in real time.';
+      box.appendChild(p);
+      return;
+    }
+    if (players.length === 0) {
+      const p = document.createElement('p');
+      p.className = 'muted-text';
+      p.textContent = 'No players online right now.';
+      box.appendChild(p);
+      return;
+    }
+    for (const name of players) {
+      const row = document.createElement('div');
+      row.className = 'online-player-row';
+
+      const left = document.createElement('span');
+      left.className = 'online-player-name';
+      const dot = document.createElement('span');
+      dot.className = 'status-dot running';
+      const label = document.createElement('span');
+      label.textContent = name;
+      left.append(dot, label);
+
+      const actions = document.createElement('div');
+      actions.className = 'online-player-actions';
+      for (const [act, text, cls] of [
+        ['op', 'OP', 'btn-secondary'],
+        ['kick', 'Kick', 'btn-warning'],
+        ['ban', 'Ban', 'btn-danger'],
+      ]) {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = `btn ${cls} btn-sm`;
+        b.textContent = text;
+        b.addEventListener('click', () => runPlayerAction(act, name, ''));
+        actions.appendChild(b);
+      }
+
+      row.append(left, actions);
+      box.appendChild(row);
     }
   }
 

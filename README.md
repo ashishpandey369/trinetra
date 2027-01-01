@@ -14,6 +14,7 @@ When launched, MineHost starts a local web dashboard and opens it automatically 
 - **Automatic Java Setup** — Reads the exact Java major version required by Mojang metadata (including Java 25 for Minecraft 26.x, Java 21 for 1.20.5–1.21.x, Java 17 for 1.18–1.20.4, Java 8 for older releases) and downloads the matching **Eclipse Temurin JRE** automatically if not installed.
 - **Set Auto Launch** — Automatically start a server when you open a selected laptop app (e.g., TLauncher, WhatsApp, Discord) **or** when Minecraft connects to a configured world/server address, with OS & in-app notifications when online or on error.
 - **Desktop App Mode & Shortcuts** — Opens in a standalone app window (`--app` mode when Chrome/Edge/Chromium is available) with a one-click **Install App** shortcut button (`-install-shortcut`).
+- **Live Stats & Online Players** — Real-time CPU %, RAM usage, uptime, Paper TPS, and connected player list with one-click OP, Kick, and Ban buttons.
 - **Players & Verification** — Manage Whitelist, Admins (OPs), Bans, `online-mode`, `white-list`, and `enforce-secure-profile` with live console confirmation when running, direct JSON editing when stopped, and clear guidance for official vs. TLauncher/offline servers.
 - **Live Console** — Real-time Server-Sent Events (SSE) log streaming, level color coding, quick commands (`list`, `save-all`, `time set day`, `weather clear`), and command input.
 - **Visual `server.properties` Editor** — Edit common server settings with toggles/dropdowns while preserving file comments and unknown keys.
