@@ -96,14 +96,22 @@ func OpenFolder(path string) error {
 	return cmd.Start()
 }
 
+// EmbeddedIcon returns raw bytes for the embedded icon.png and icon.ico assets.
+func EmbeddedIcon() (pngBytes []byte, icoBytes []byte) {
+	pngBytes, _ = staticFS.ReadFile("dist/icon.png")
+	icoBytes, _ = staticFS.ReadFile("dist/icon.ico")
+	return pngBytes, icoBytes
+}
+
 // InstallDesktopShortcut creates a proper app launcher entry on Linux (~/.local/share/applications)
-// or a Desktop + Start Menu shortcut on Windows.
+// or a Desktop + Start Menu shortcut on Windows, with the native MineHost icon attached.
 func InstallDesktopShortcut() (string, error) {
 	exe, err := os.Executable()
 	if err != nil {
 		return "", err
 	}
 	exe, _ = filepath.Abs(exe)
+	pngBytes, icoBytes := EmbeddedIcon()
 
 	switch runtime.GOOS {
 	case "linux":
@@ -112,8 +120,16 @@ func InstallDesktopShortcut() (string, error) {
 			return "", err
 		}
 		appDir := filepath.Join(home, ".local", "share", "applications")
+		iconDir := filepath.Join(home, ".local", "share", "minehost")
 		if err := os.MkdirAll(appDir, 0o755); err != nil {
 			return "", err
+		}
+		iconLine := ""
+		if len(pngBytes) > 0 && os.MkdirAll(iconDir, 0o755) == nil {
+			iconPath := filepath.Join(iconDir, "minehost.png")
+			if os.WriteFile(iconPath, pngBytes, 0o644) == nil {
+				iconLine = fmt.Sprintf("Icon=%s\n", iconPath)
+			}
 		}
 		desktopFile := filepath.Join(appDir, "minehost.desktop")
 		content := fmt.Sprintf(`[Desktop Entry]
@@ -122,18 +138,32 @@ Name=MineHost
 GenericName=Minecraft Server Studio
 Comment=Host Vanilla, Paper, and Fabric Minecraft servers locally
 Exec="%s"
-Terminal=false
+%sTerminal=false
 Categories=Game;Utility;Network;
 StartupNotify=true
-`, exe)
+`, exe, iconLine)
 		if err := os.WriteFile(desktopFile, []byte(content), 0o755); err != nil {
 			return "", err
 		}
 		return desktopFile, nil
 
 	case "windows":
+		iconPath := ""
+		if len(icoBytes) > 0 {
+			iconDir := filepath.Join(os.Getenv("APPDATA"), "MineHost")
+			if os.MkdirAll(iconDir, 0o755) == nil {
+				p := filepath.Join(iconDir, "minehost.ico")
+				if os.WriteFile(p, icoBytes, 0o644) == nil {
+					iconPath = p
+				}
+			}
+		}
 		psExe := strings.ReplaceAll(exe, "'", "''")
 		psWorkDir := strings.ReplaceAll(filepath.Dir(exe), "'", "''")
+		iconLine := ""
+		if iconPath != "" {
+			iconLine = fmt.Sprintf("  $sc.IconLocation = '%s,0'", strings.ReplaceAll(iconPath, "'", "''"))
+		}
 		script := fmt.Sprintf(`
 $ws = New-Object -ComObject WScript.Shell
 $desktop = [Environment]::GetFolderPath('Desktop')
@@ -143,9 +173,10 @@ foreach ($target in @((Join-Path $desktop 'MineHost.lnk'), $startMenu)) {
   $sc.TargetPath = '%s'
   $sc.WorkingDirectory = '%s'
   $sc.Description = 'MineHost — Minecraft Server Studio'
+%s
   $sc.Save()
 }
-`, psExe, psWorkDir)
+`, psExe, psWorkDir, iconLine)
 		cmd := exec.Command("powershell", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", script)
 		if out, err := cmd.CombinedOutput(); err != nil {
 			return "", fmt.Errorf("create Windows shortcut: %w (%s)", err, strings.TrimSpace(string(out)))
