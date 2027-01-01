@@ -1,0 +1,411 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>MineHost — Local Minecraft Server Studio</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand">
+        <svg class="brand-icon" viewBox="0 0 32 32" width="28" height="28" aria-hidden="true">
+          <rect x="2" y="2" width="28" height="28" rx="6" fill="#2d6a4f"/>
+          <path d="M2 8a6 6 0 0 1 6-6h16a6 6 0 0 1 6 6v4H2V8Z" fill="#52b788"/>
+          <path d="M6 12h4v3H6zm6 0h5v2h-5zm7 0h3v4h-3zm5 0h2v2h-2z" fill="#52b788"/>
+          <rect x="8" y="18" width="5" height="5" rx="1" fill="#1b4332"/>
+          <rect x="19" y="18" width="5" height="5" rx="1" fill="#1b4332"/>
+          <rect x="12" y="23" width="8" height="3" rx="1" fill="#1b4332"/>
+        </svg>
+        <div>
+          <span class="brand-name">MineHost</span>
+          <span id="host-meta" class="brand-meta">Loading…</span>
+        </div>
+      </div>
+
+      <div class="topbar-actions">
+        <button type="button" id="btn-java-manager" class="btn btn-secondary">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <path d="M18 8h1a4 4 0 0 1 0 8h-1"/>
+            <path d="M2 8h16v9a4 4 0 0 1-4 4H6a4 4 0 0 1-4-4V8z"/>
+            <line x1="6" y1="1" x2="6" y2="4"/><line x1="10" y1="1" x2="10" y2="4"/><line x1="14" y1="1" x2="14" y2="4"/>
+          </svg>
+          Java Runtimes
+        </button>
+        <button type="button" id="btn-new-server" class="btn btn-primary">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true">
+            <line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/>
+          </svg>
+          New Server
+        </button>
+      </div>
+    </header>
+
+    <div class="workspace">
+      <aside class="sidebar" aria-label="Minecraft servers">
+        <div class="sidebar-header">
+          <span>SERVERS</span>
+          <span id="server-count" class="count-pill">0</span>
+        </div>
+        <div id="server-list" class="server-list"></div>
+        <div class="sidebar-footer">
+          <div id="data-dir-label" class="sidebar-path" title="Data directory"></div>
+        </div>
+      </aside>
+
+      <main id="main-panel" class="main-panel">
+        <section id="empty-state" class="empty-state">
+          <div class="empty-card">
+            <svg class="empty-icon" viewBox="0 0 64 64" width="56" height="56" aria-hidden="true">
+              <rect x="6" y="6" width="52" height="52" rx="12" fill="#1b4332" stroke="#52b788" stroke-width="2"/>
+              <path d="M6 18a12 12 0 0 1 12-12h28a12 12 0 0 1 12 12v8H6v-8Z" fill="#40916c"/>
+              <rect x="18" y="34" width="8" height="8" rx="1.5" fill="#95d5b2"/>
+              <rect x="38" y="34" width="8" height="8" rx="1.5" fill="#95d5b2"/>
+              <rect x="26" y="45" width="12" height="4" rx="1.5" fill="#74c69d"/>
+            </svg>
+            <h1>Host Minecraft in minutes</h1>
+            <p>Create Vanilla, Paper (plugins), or Fabric (mods) servers right on your computer. MineHost automatically downloads the right Java runtime and official server files.</p>
+            <div class="empty-features">
+              <div class="feature-item">
+                <strong>Auto Java Setup</strong>
+                <span>Downloads Eclipse Temurin JRE automatically when needed.</span>
+              </div>
+              <div class="feature-item">
+                <strong>Live Console</strong>
+                <span>Real-time server logs and instant admin commands.</span>
+              </div>
+              <div class="feature-item">
+                <strong>Windows &amp; Linux</strong>
+                <span>Single portable binary with zero extra dependencies.</span>
+              </div>
+            </div>
+            <button type="button" id="btn-empty-create" class="btn btn-primary btn-lg">Create Your First Server</button>
+          </div>
+        </section>
+
+        <section id="server-detail" class="server-detail hidden">
+          <div class="detail-header">
+            <div class="detail-title-group">
+              <div class="detail-title-row">
+                <h1 id="srv-name">Server</h1>
+                <span id="srv-status-badge" class="status-badge">stopped</span>
+              </div>
+              <div class="detail-meta-row">
+                <span id="srv-build-badge" class="meta-chip">Paper</span>
+                <span id="srv-java-badge" class="meta-chip">Java 21</span>
+                <span id="srv-mem-badge" class="meta-chip">2048 MB</span>
+                <span id="srv-pid-badge" class="meta-chip hidden">PID</span>
+              </div>
+              <div class="join-row">
+                <button type="button" id="btn-copy-local" class="copy-chip" title="Copy local join address">
+                  <span class="copy-label">Local:</span>
+                  <code id="srv-join-local">localhost:25565</code>
+                </button>
+                <button type="button" id="btn-copy-lan" class="copy-chip hidden" title="Copy LAN join address">
+                  <span class="copy-label">LAN:</span>
+                  <code id="srv-join-lan"></code>
+                </button>
+                <button type="button" id="btn-open-folder" class="copy-chip" title="Open server folder">
+                  Open Folder
+                </button>
+              </div>
+            </div>
+
+            <div class="detail-controls">
+              <button type="button" id="btn-start" class="btn btn-success">Start</button>
+              <button type="button" id="btn-stop" class="btn btn-warning hidden">Stop</button>
+              <button type="button" id="btn-restart" class="btn btn-secondary hidden">Restart</button>
+              <button type="button" id="btn-kill" class="btn btn-danger hidden">Kill</button>
+            </div>
+          </div>
+
+          <div id="banner-install" class="banner banner-info hidden" role="status" aria-live="polite">
+            <div class="banner-content">
+              <strong id="install-phase">Installing…</strong>
+              <span id="install-bytes" class="tabular"></span>
+            </div>
+            <div class="progress-track">
+              <div id="install-bar" class="progress-fill"></div>
+            </div>
+          </div>
+
+          <div id="banner-eula" class="banner banner-warning hidden" role="alert">
+            <div class="banner-content">
+              <div>
+                <strong>Minecraft EULA not accepted</strong>
+                <p>By clicking Accept EULA, you agree to Mojang's <a href="https://aka.ms/MinecraftEULA" target="_blank" rel="noopener noreferrer">Minecraft End User License Agreement</a>.</p>
+              </div>
+              <button type="button" id="btn-accept-eula" class="btn btn-primary btn-sm">Accept EULA</button>
+            </div>
+          </div>
+
+          <div id="banner-error" class="banner banner-error hidden" role="alert">
+            <div class="banner-content">
+              <span id="error-text"></span>
+            </div>
+          </div>
+
+          <nav class="tabs" role="tablist" aria-label="Server sections">
+            <button type="button" role="tab" id="tab-btn-console" class="tab active" data-tab="console" aria-selected="true">Console</button>
+            <button type="button" role="tab" id="tab-btn-properties" class="tab" data-tab="properties" aria-selected="false">Properties</button>
+            <button type="button" role="tab" id="tab-btn-settings" class="tab" data-tab="settings" aria-selected="false">Settings</button>
+          </nav>
+
+          <div id="tab-console" class="tab-panel active" role="tabpanel" aria-labelledby="tab-btn-console">
+            <div class="console-toolbar">
+              <div class="quick-cmds">
+                <span class="muted-label">Quick:</span>
+                <button type="button" class="chip-btn" data-cmd="list">list</button>
+                <button type="button" class="chip-btn" data-cmd="save-all">save-all</button>
+                <button type="button" class="chip-btn" data-cmd="time set day">day</button>
+                <button type="button" class="chip-btn" data-cmd="weather clear">clear weather</button>
+              </div>
+              <div class="console-toggles">
+                <label class="toggle-label">
+                  <input type="checkbox" id="chk-autoscroll" checked>
+                  Auto-scroll
+                </label>
+                <button type="button" id="btn-clear-log" class="btn btn-ghost btn-sm">Clear View</button>
+              </div>
+            </div>
+
+            <div id="console-output" class="console-output" aria-live="off"></div>
+
+            <form id="console-form" class="console-input-bar">
+              <span class="prompt-glyph">&gt;</span>
+              <input type="text" id="console-input" placeholder="Enter server command (e.g. op YourName, say Hello)…" autocomplete="off" spellcheck="false">
+              <button type="submit" id="btn-send-cmd" class="btn btn-primary">Send</button>
+            </form>
+          </div>
+
+          <div id="tab-properties" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-properties">
+            <form id="properties-form" class="panel-scroll">
+              <div class="section-intro">
+                <div>
+                  <h2>Server Properties</h2>
+                  <p>Changes are written to <code>server.properties</code>. Restart the server for changes to take effect.</p>
+                </div>
+                <button type="submit" class="btn btn-primary">Save Properties</button>
+              </div>
+
+              <div id="props-grid" class="props-grid"></div>
+
+              <details class="extra-props-box">
+                <summary>All Raw Properties (<span id="raw-props-count">0</span>)</summary>
+                <div id="raw-props-list" class="raw-props-list"></div>
+              </details>
+            </form>
+          </div>
+
+          <div id="tab-settings" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-settings">
+            <div class="panel-scroll">
+              <form id="settings-form" class="settings-card">
+                <h2>Runtime Settings</h2>
+                <div class="form-grid">
+                  <label class="field">
+                    <span>Display Name</span>
+                    <input type="text" id="set-name" required>
+                  </label>
+                  <label class="field">
+                    <span>Server Port</span>
+                    <input type="number" id="set-port" min="1024" max="65535" required>
+                  </label>
+                </div>
+
+                <label class="field">
+                  <div class="field-row">
+                    <span>Memory Allocation (RAM)</span>
+                    <strong id="set-mem-label" class="tabular">2048 MB</strong>
+                  </div>
+                  <input type="range" id="set-mem-range" min="1024" max="16384" step="512" value="2048">
+                  <div class="preset-row">
+                    <button type="button" class="chip-btn" data-mem-target="set" data-mem="1024">1 GB</button>
+                    <button type="button" class="chip-btn" data-mem-target="set" data-mem="2048">2 GB</button>
+                    <button type="button" class="chip-btn" data-mem-target="set" data-mem="4096">4 GB</button>
+                    <button type="button" class="chip-btn" data-mem-target="set" data-mem="6144">6 GB</button>
+                    <button type="button" class="chip-btn" data-mem-target="set" data-mem="8192">8 GB</button>
+                  </div>
+                </label>
+
+                <label class="field">
+                  <div class="field-row">
+                    <span>Extra JVM Arguments (Optional)</span>
+                    <button type="button" id="btn-apply-aikar" class="chip-btn">Use Optimized Flags</button>
+                  </div>
+                  <textarea id="set-jvm-args" rows="3" placeholder="-XX:+UseG1GC -XX:+ParallelRefProcEnabled …" spellcheck="false"></textarea>
+                </label>
+
+                <div class="info-kv-list">
+                  <div><span class="kv-key">Directory</span><code id="set-dir"></code></div>
+                  <div><span class="kv-key">Java Binary</span><code id="set-java-path"></code></div>
+                </div>
+
+                <div class="form-actions">
+                  <button type="submit" class="btn btn-primary">Save Settings</button>
+                </div>
+              </form>
+
+              <div class="settings-card danger-card">
+                <h2>Danger Zone</h2>
+                <p>Permanently removes this server, including its world, configuration, mods, and plugins. Stop the server first.</p>
+                <button type="button" id="btn-delete-server" class="btn btn-danger">Delete Server</button>
+              </div>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <!-- Create Server Modal -->
+  <dialog id="modal-create" class="modal" aria-labelledby="create-title">
+    <form id="create-form" method="dialog" class="modal-card">
+      <div class="modal-header">
+        <h2 id="create-title">Create Minecraft Server</h2>
+        <button type="button" class="icon-close" data-close-modal="modal-create" aria-label="Close">&times;</button>
+      </div>
+
+      <div class="modal-body">
+        <label class="field">
+          <span>Server Name</span>
+          <input type="text" id="create-name" placeholder="Survival SMP" required maxlength="60">
+        </label>
+
+        <fieldset class="field">
+          <legend>Server Software</legend>
+          <div class="type-grid">
+            <label class="type-option">
+              <input type="radio" name="create-type" value="paper" checked>
+              <div class="type-card">
+                <strong>Paper</strong>
+                <span>Fast &amp; supports plugins. Best for most servers.</span>
+              </div>
+            </label>
+            <label class="type-option">
+              <input type="radio" name="create-type" value="fabric">
+              <div class="type-card">
+                <strong>Fabric</strong>
+                <span>Lightweight loader for modern Minecraft mods.</span>
+              </div>
+            </label>
+            <label class="type-option">
+              <input type="radio" name="create-type" value="vanilla">
+              <div class="type-card">
+                <strong>Vanilla</strong>
+                <span>Official unmodified Mojang server JAR.</span>
+              </div>
+            </label>
+          </div>
+        </fieldset>
+
+        <div class="form-grid">
+          <label class="field">
+            <div class="field-row">
+              <span>Minecraft Version</span>
+              <label class="inline-check">
+                <input type="checkbox" id="create-snapshots">
+                Snapshots
+              </label>
+            </div>
+            <select id="create-version" required>
+              <option value="">Loading versions…</option>
+            </select>
+          </label>
+
+          <label class="field">
+            <span>Port</span>
+            <input type="number" id="create-port" value="25565" min="1024" max="65535" required>
+          </label>
+        </div>
+
+        <label class="field">
+          <div class="field-row">
+            <span>Memory Allocation (RAM)</span>
+            <strong id="create-mem-label" class="tabular">2048 MB</strong>
+          </div>
+          <input type="range" id="create-mem-range" min="1024" max="16384" step="512" value="2048">
+          <div class="preset-row">
+            <button type="button" class="chip-btn" data-mem-target="create" data-mem="2048">2 GB</button>
+            <button type="button" class="chip-btn" data-mem-target="create" data-mem="4096">4 GB</button>
+            <button type="button" class="chip-btn" data-mem-target="create" data-mem="6144">6 GB</button>
+            <button type="button" class="chip-btn" data-mem-target="create" data-mem="8192">8 GB</button>
+          </div>
+        </label>
+
+        <label class="field">
+          <span>Server MOTD (shown in multiplayer list)</span>
+          <input type="text" id="create-motd" placeholder="Hosted locally with MineHost">
+        </label>
+
+        <label class="eula-check">
+          <input type="checkbox" id="create-eula" checked>
+          <span>I agree to the <a href="https://aka.ms/MinecraftEULA" target="_blank" rel="noopener noreferrer">Minecraft EULA</a> (sets <code>eula=true</code> automatically).</span>
+        </label>
+      </div>
+
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" data-close-modal="modal-create">Cancel</button>
+        <button type="submit" id="btn-create-submit" class="btn btn-primary">Create &amp; Download</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Java Runtimes Modal -->
+  <dialog id="modal-java" class="modal" aria-labelledby="java-title">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2 id="java-title">Java Runtimes (Eclipse Temurin)</h2>
+        <button type="button" class="icon-close" data-close-modal="modal-java" aria-label="Close">&times;</button>
+      </div>
+      <div class="modal-body">
+        <p class="muted-text">MineHost automatically downloads the exact Java version required when you create a server. You can also manage runtimes manually here.</p>
+
+        <div id="java-progress-banner" class="banner banner-info hidden">
+          <div class="banner-content">
+            <strong id="java-progress-phase">Downloading…</strong>
+            <span id="java-progress-bytes" class="tabular"></span>
+          </div>
+          <div class="progress-track">
+            <div id="java-progress-bar" class="progress-fill"></div>
+          </div>
+        </div>
+
+        <div id="java-error-banner" class="banner banner-error hidden">
+          <div class="banner-content"><span id="java-error-text"></span></div>
+        </div>
+
+        <h3 class="subhead">Installed Runtimes</h3>
+        <div id="java-installed-list" class="java-list"></div>
+
+        <h3 class="subhead">Download Temurin JRE</h3>
+        <div id="java-download-grid" class="java-download-grid"></div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" data-close-modal="modal-java">Close</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Delete Confirmation Modal -->
+  <dialog id="modal-delete" class="modal modal-sm" aria-labelledby="delete-title">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2 id="delete-title">Delete Server?</h2>
+        <button type="button" class="icon-close" data-close-modal="modal-delete" aria-label="Close">&times;</button>
+      </div>
+      <div class="modal-body">
+        <p>This will permanently delete <strong id="delete-server-name"></strong> and all of its world data, plugins, mods, and logs.</p>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" data-close-modal="modal-delete">Cancel</button>
+        <button type="button" id="btn-confirm-delete" class="btn btn-danger">Delete Permanently</button>
+      </div>
+    </div>
+  </dialog>
+
+  <div id="toast-container" class="toast-container" aria-live="polite" aria-atomic="true"></div>
+
+  <script src="/app.js"></script>
+</body>
+</html>
