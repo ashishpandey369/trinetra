@@ -6,7 +6,7 @@ import (
 	"runtime"
 )
 
-const AppVersion = "1.4.1"
+const AppVersion = "1.5.0"
 
 // RepoOwner and RepoName point to the GitHub repository used for self-updates.
 const (
@@ -25,6 +25,7 @@ type Paths struct {
 	CacheDir       string
 	StateFile      string
 	AutoLaunchFile string
+	WorldSyncFile  string
 }
 
 // DefaultDataDir returns the OS-appropriate default directory for MineHost data.
@@ -77,6 +78,7 @@ func NewPaths(dataDir string) (*Paths, error) {
 		CacheDir:       filepath.Join(absDir, "cache"),
 		StateFile:      filepath.Join(absDir, "servers.json"),
 		AutoLaunchFile: filepath.Join(absDir, "autolaunch.json"),
+		WorldSyncFile:  filepath.Join(absDir, "worldsync.json"),
 	}
 	for _, dir := range []string{p.DataDir, p.ServersDir, p.JavaDir, p.CacheDir} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {

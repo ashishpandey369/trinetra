@@ -1709,6 +1709,20 @@ input:focus, select:focus, textarea:focus, button:focus-visible {
   flex-shrink: 0;
 }
 
+.sync-provider-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+
+.file-btn {
+  cursor: pointer;
+}
+
 /* Toasts */
 .toast-container {
   position: fixed;
