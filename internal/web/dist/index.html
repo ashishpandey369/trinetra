@@ -556,6 +556,20 @@
                     </div>
                     <input type="checkbox" id="sync-include-addons">
                   </label>
+                  <label class="verify-toggle-row">
+                    <div>
+                      <strong>Periodic Cloud Auto-Backup (while playing)</strong>
+                      <small>MineHost already runs <code>save-all</code> every <strong>1 minute</strong> locally. Pick how often to also upload a snapshot to the cloud (1 min is best for small worlds only).</small>
+                    </div>
+                    <select id="sync-backup-interval" style="width:auto;min-width:170px">
+                      <option value="0">Off (push on close only)</option>
+                      <option value="1">Every 1 min (small worlds)</option>
+                      <option value="5">Every 5 min</option>
+                      <option value="10" selected>Every 10 min (recommended)</option>
+                      <option value="15">Every 15 min</option>
+                      <option value="30">Every 30 min</option>
+                    </select>
+                  </label>
                 </div>
 
                 <div id="sync-test-result" class="cloud-check-banner hidden">
@@ -635,7 +649,19 @@
                 </label>
 
                 <div class="info-kv-list">
-                  <div><span class="kv-key">Directory</span><code id="set-dir"></code></div>
+                  <div><span class="kv-key">Server Dir</span><code id="set-dir"></code></div>
+                  <div>
+                    <span class="kv-key">World Folder</span>
+                    <code id="set-world-dir"></code>
+                    <button type="button" id="btn-set-open-world" class="chip-btn" style="margin-left:6px">Open World Folder</button>
+                  </div>
+                  <div>
+                    <span class="kv-key">Auto-Saves</span>
+                    <code id="set-snap-dir"></code>
+                    <button type="button" id="btn-set-open-snaps" class="chip-btn" style="margin-left:6px">Open Snapshots</button>
+                    <button type="button" id="btn-set-snap-now" class="chip-btn" style="margin-left:4px">Save Snapshot Now</button>
+                  </div>
+                  <div><span class="kv-key">Last Saved</span><code id="set-last-saved">Not saved yet</code></div>
                   <div><span class="kv-key">Disk Size</span><code id="set-dir-size"></code></div>
                   <div><span class="kv-key">Java Binary</span><code id="set-java-path"></code></div>
                 </div>

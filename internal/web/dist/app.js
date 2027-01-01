@@ -645,13 +645,16 @@
         $('sync-auto-push').checked = Boolean(v.autoPushOnAppClose);
         $('sync-stop-empty').checked = Boolean(v.stopOnlyIfEmpty);
         $('sync-include-addons').checked = Boolean(v.includeAddons);
+        $('sync-backup-interval').value = String(v.cloudBackupIntervalMin ?? 0);
         toggleSyncProviderFields();
       }
 
       const line = $('sync-status-line');
       line.className = 'update-status-line';
       if (v.busy) {
-        line.textContent = v.phase || 'Syncing…';
+        line.classList.add('error');
+        line.textContent = `⏳ Do NOT shut down or close your laptop yet — ${v.phase || 'syncing world to cloud…'}`;
+        setCloudBanner('sync-conn-banner', 'sync-conn-dot', 'sync-conn-text', 'checking', `Pushing to cloud… please wait (${v.phase || 'working'}).`);
       } else if (v.remoteError) {
         line.classList.add('error');
         line.textContent = `Cloud check error: ${v.remoteError}`;
@@ -673,7 +676,11 @@
         applyHeaderCloudPill('connected', `Cloud: Connected (${v.provider})`);
         if (lk.status === 'active' && lk.machineId !== v.machineId) {
           line.classList.add('error');
-          line.textContent = `Locked: currently hosted by ${lk.hostName} (Rev #${lk.revision}, ${sizeMB} MB · ${when}).`;
+          if (v.staleHost) {
+            line.textContent = `⚠ Host ${lk.hostName} appears offline (possible power cut). Last pushed backup: Rev #${lk.revision} (${sizeMB} MB · ${when}). Click "Force Take Over" to resume.`;
+          } else {
+            line.textContent = `Locked: currently hosted by ${lk.hostName} (Rev #${lk.revision}, ${sizeMB} MB · ${when}).`;
+          }
         } else if (lk.status === 'released') {
           line.classList.add('available');
           line.textContent = `Ready to take over! Rev #${lk.revision} (${sizeMB} MB) released by ${lk.hostName} at ${when} · Local Rev #${v.localRevision || 0}`;
@@ -1000,6 +1007,12 @@
     $('set-mem-label').textContent = `${srv.memoryMB} MB`;
     $('set-jvm-args').value = srv.extraJvmArgs || '';
     $('set-dir').textContent = srv.dir;
+    $('set-world-dir').textContent = srv.worldDir || `${srv.dir}/world`;
+    const snapCount = srv.snapshotCount || 0;
+    $('set-snap-dir').textContent = `${srv.snapshotsDir || `${srv.dir}/.minehost-autosaves`} (${snapCount} saved)`;
+    $('set-last-saved').textContent = srv.lastSavedAt
+      ? `${new Date(srv.lastSavedAt).toLocaleString()} (auto-flushes every 1 min while running)`
+      : 'Waiting for first save (auto-flushes every 1 min while running)';
     $('set-dir-size').textContent = formatBytes(srv.dirSizeBytes);
     $('set-java-path').textContent = srv.javaPath || `Auto (Java ${srv.javaMajor})`;
   }
@@ -2317,6 +2330,7 @@
             autoPushOnAppClose: $('sync-auto-push').checked,
             stopOnlyIfEmpty: $('sync-stop-empty').checked,
             includeAddons: $('sync-include-addons').checked,
+            cloudBackupIntervalMin: Number($('sync-backup-interval').value) || 0,
           }),
         });
         toast('Cloud sync settings saved!', 'success');
@@ -2396,6 +2410,28 @@
     });
 
     // Settings save
+    $('btn-set-open-world').addEventListener('click', async () => {
+      const srv = getSelectedServer();
+      if (!srv) return;
+      await api(`/api/servers/${encodeURIComponent(srv.id)}/open-folder?target=world`, { method: 'POST' }).catch((err) => toast(err.message, 'error'));
+    });
+    $('btn-set-open-snaps').addEventListener('click', async () => {
+      const srv = getSelectedServer();
+      if (!srv) return;
+      await api(`/api/servers/${encodeURIComponent(srv.id)}/open-folder?target=autosaves`, { method: 'POST' }).catch((err) => toast(err.message, 'error'));
+    });
+    $('btn-set-snap-now').addEventListener('click', async () => {
+      const srv = getSelectedServer();
+      if (!srv) return;
+      try {
+        const res = await api(`/api/servers/${encodeURIComponent(srv.id)}/snapshot`, { method: 'POST' });
+        toast(`Saved snapshot ${res.file} (${formatBytes(res.sizeBytes)})!`, 'success');
+        await refreshServers();
+        syncSettingsForm();
+      } catch (err) {
+        toast(`Snapshot failed: ${err.message}`, 'error');
+      }
+    });
     $('btn-apply-aikar').addEventListener('click', () => {
       $('set-jvm-args').value = OPTIMIZED_JVM_FLAGS;
       toast('Applied optimized G1GC JVM flags (click Save Settings)');
