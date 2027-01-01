@@ -79,6 +79,14 @@ type storeData struct {
 	Servers   map[string]Config `json:"servers"`
 }
 
+type hbState struct {
+	inFlight    bool
+	lastWriteAt time.Time
+	lastDigest  string
+	failCount   int
+	nextAt      time.Time
+}
+
 // Manager coordinates cloud world bundles, active-host locks, and automatic push/pull on app open/close.
 type Manager struct {
 	stateFile string
@@ -89,6 +97,7 @@ type Manager struct {
 	mu     sync.Mutex
 	store  storeData
 	busy   map[string]string
+	hb     map[string]*hbState
 	stopCh chan struct{}
 }
 
@@ -103,6 +112,7 @@ func NewManager(stateFile, cacheDir string, hooks ServerHooks, notifier *notify.
 			Servers: make(map[string]Config),
 		},
 		busy: make(map[string]string),
+		hb:   make(map[string]*hbState),
 	}
 	if err := m.load(); err != nil {
 		return nil, err
@@ -222,22 +232,34 @@ func (m *Manager) GetView(ctx context.Context, serverID string, checkRemote bool
 					}
 					m.mu.Unlock()
 				}
-				v.Members = buildMemberList(lock)
+				v.Members = buildMemberList(lock, cfg.Provider)
 			}
 		}
 	}
 	return v
 }
 
-func buildMemberList(lock *LockInfo) []MemberInfo {
+func onlineThreshold(prov ProviderType) time.Duration {
+	switch prov {
+	case ProviderFolder:
+		return 6 * time.Second
+	case ProviderWebDAV:
+		return 20 * time.Second
+	default:
+		return 45 * time.Second
+	}
+}
+
+func buildMemberList(lock *LockInfo, prov ProviderType) []MemberInfo {
 	if lock == nil || len(lock.Members) == 0 {
 		return nil
 	}
 	now := time.Now()
+	maxAge := onlineThreshold(prov)
 	list := make([]MemberInfo, 0, len(lock.Members))
 	for _, mem := range lock.Members {
 		if t, err := time.Parse(time.RFC3339, mem.LastSeenAt); err == nil {
-			mem.Online = now.Sub(t) <= 2*time.Minute
+			mem.Online = now.Sub(t) <= maxAge
 		}
 		mem.IsHosting = lock.Status == "active" && lock.MachineID == mem.MachineID
 		if mem.Role == "" {
@@ -784,14 +806,64 @@ func (m *Manager) ApplyInviteToServer(ctx context.Context, serverID string, inv 
 // Heartbeat publishes this machine's online status, active server info, and join address
 // to the shared active-host.json roster, and applies any role update made by the owner.
 func (m *Manager) Heartbeat(ctx context.Context, serverID string) error {
+	return m.heartbeat(ctx, serverID, true)
+}
+
+func heartbeatKeepalive(prov ProviderType) time.Duration {
+	switch prov {
+	case ProviderFolder:
+		return 1 * time.Second
+	case ProviderWebDAV:
+		return 5 * time.Second
+	default:
+		return 15 * time.Second
+	}
+}
+
+func (m *Manager) heartbeat(ctx context.Context, serverID string, forceWrite bool) error {
 	m.mu.Lock()
 	cfg, ok := m.store.Servers[serverID]
 	if !ok || cfg.Provider == ProviderNone || cfg.Provider == "" || m.busy[serverID] != "" {
 		m.mu.Unlock()
 		return nil
 	}
+	st := m.hb[serverID]
+	if st == nil {
+		st = &hbState{}
+		m.hb[serverID] = st
+	}
+	if !forceWrite && (st.inFlight || time.Now().Before(st.nextAt)) {
+		m.mu.Unlock()
+		return nil
+	}
+	st.inFlight = true
 	machineID := m.store.MachineID
 	m.mu.Unlock()
+
+	defer func() {
+		m.mu.Lock()
+		if cur := m.hb[serverID]; cur != nil {
+			cur.inFlight = false
+		}
+		m.mu.Unlock()
+	}()
+
+	recordErr := func(err error) error {
+		m.mu.Lock()
+		if cur := m.hb[serverID]; cur != nil {
+			cur.failCount++
+			delay := time.Duration(cur.failCount*2) * time.Second
+			if err != nil && (strings.Contains(err.Error(), "429") || strings.Contains(err.Error(), "403") || strings.Contains(strings.ToLower(err.Error()), "rate")) {
+				delay = 15 * time.Second
+			}
+			if delay > 60*time.Second {
+				delay = 60 * time.Second
+			}
+			cur.nextAt = time.Now().Add(delay)
+		}
+		m.mu.Unlock()
+		return err
+	}
 
 	srvName, srvType, mcVer, exists := m.hooks.Meta(serverID)
 	if !exists {
@@ -799,12 +871,32 @@ func (m *Manager) Heartbeat(ctx context.Context, serverID string) error {
 	}
 	prov, err := buildProvider(cfg)
 	if err != nil {
-		return err
+		return recordErr(err)
+	}
+
+	running := m.hooks.IsRunning(serverID)
+	online := 0
+	if m.hooks.OnlineCount != nil && running {
+		online = m.hooks.OnlineCount(serverID)
+	}
+	joinAddr := ""
+	if m.hooks.JoinAddress != nil && running {
+		joinAddr = m.hooks.JoinAddress(serverID)
+	}
+	digest := fmt.Sprintf("%t|%d|%s|%s|%s|%s", running, online, joinAddr, cfg.HostName, cfg.MinecraftUsername, cfg.LocalRole)
+
+	m.mu.Lock()
+	shouldWrite := forceWrite || st.lastDigest != digest || time.Since(st.lastWriteAt) >= heartbeatKeepalive(cfg.Provider)
+	m.mu.Unlock()
+
+	// Fast path on 1s tick for unchanged HTTP providers: skip redundant PUT calls to avoid rate limits.
+	if !shouldWrite {
+		return nil
 	}
 
 	lock, err := prov.ReadLock(ctx)
 	if err != nil {
-		return err
+		return recordErr(err)
 	}
 	nowStr := time.Now().Format(time.RFC3339)
 	if lock == nil {
@@ -840,16 +932,6 @@ func (m *Manager) Heartbeat(ctx context.Context, serverID string) error {
 		myRole = RoleCoHost
 	}
 
-	running := m.hooks.IsRunning(serverID)
-	online := 0
-	if m.hooks.OnlineCount != nil && running {
-		online = m.hooks.OnlineCount(serverID)
-	}
-	joinAddr := ""
-	if m.hooks.JoinAddress != nil && running {
-		joinAddr = m.hooks.JoinAddress(serverID)
-	}
-
 	lock.Members[machineID] = MemberInfo{
 		MachineID:         machineID,
 		HostName:          cfg.HostName,
@@ -869,8 +951,17 @@ func (m *Manager) Heartbeat(ctx context.Context, serverID string) error {
 	}
 
 	if err := prov.WriteLock(ctx, *lock); err != nil {
-		return err
+		return recordErr(err)
 	}
+
+	m.mu.Lock()
+	if cur := m.hb[serverID]; cur != nil {
+		cur.lastWriteAt = time.Now()
+		cur.lastDigest = digest
+		cur.failCount = 0
+		cur.nextAt = time.Time{}
+	}
+	m.mu.Unlock()
 
 	// Sync local role & auto-apply OP/whitelist if owner changed this friend's role.
 	if myRole != cfg.LocalRole {
@@ -956,7 +1047,9 @@ func (m *Manager) SetMemberRole(ctx context.Context, serverID, targetMachineID s
 	return m.GetView(ctx, serverID, true), nil
 }
 
-// StartHeartbeat periodically posts online presence for synced servers.
+// StartHeartbeat runs a non-overlapping 1-second heartbeat loop for synced servers.
+// Folder sync writes every 1s; HTTP providers (Koofr WebDAV / GitHub) push immediately on any
+// state change with safe keepalive intervals and automatic backoff on rate limits or errors.
 func (m *Manager) StartHeartbeat() {
 	m.mu.Lock()
 	if m.stopCh != nil {
@@ -968,7 +1061,7 @@ func (m *Manager) StartHeartbeat() {
 	m.mu.Unlock()
 
 	go func() {
-		ticker := time.NewTicker(45 * time.Second)
+		ticker := time.NewTicker(1 * time.Second)
 		defer ticker.Stop()
 		for {
 			select {
@@ -984,9 +1077,11 @@ func (m *Manager) StartHeartbeat() {
 				}
 				m.mu.Unlock()
 				for _, id := range ids {
-					ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-					_ = m.Heartbeat(ctx, id)
-					cancel()
+					go func(srvID string) {
+						ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+						defer cancel()
+						_ = m.heartbeat(ctx, srvID, false)
+					}(id)
 				}
 			}
 		}

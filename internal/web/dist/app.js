@@ -427,6 +427,10 @@
     for (const panel of document.querySelectorAll('.tab-panel')) {
       panel.classList.toggle('active', panel.id === `tab-${tabName}`);
     }
+    if (state.syncPollTimer) {
+      clearInterval(state.syncPollTimer);
+      state.syncPollTimer = null;
+    }
     const srv = getSelectedServer();
     if (!srv) return;
     if (tabName === 'properties') {
@@ -434,7 +438,12 @@
     } else if (tabName === 'players') {
       loadPlayers(srv.id);
     } else if (tabName === 'sync') {
-      loadSync(srv.id, true);
+      loadSync(srv.id, true, false);
+      state.syncPollTimer = setInterval(() => {
+        if (state.activeTab === 'sync' && state.selectedId === srv.id) {
+          loadSync(srv.id, true, true);
+        }
+      }, 2000);
     } else if (tabName === 'settings') {
       syncSettingsForm();
     }
@@ -511,25 +520,27 @@
     $('sync-fields-folder').classList.toggle('hidden', prov !== 'folder');
   }
 
-  async function loadSync(serverId, checkRemote = true) {
+  async function loadSync(serverId, checkRemote = true, rosterOnly = false) {
     try {
       const v = await api(`/api/servers/${encodeURIComponent(serverId)}/sync?remote=${checkRemote}`);
-      $('sync-provider').value = v.provider || 'none';
-      $('sync-hostname').value = v.hostName || '';
-      $('sync-mc-user').value = v.minecraftUsername || '';
-      $('sync-gh-repo').value = v.githubRepo || '';
-      $('sync-gh-token').value = '';
-      $('sync-gh-token').placeholder = v.hasGithubToken ? 'Saved (leave blank to keep)' : 'GitHub token (repo scope)';
-      $('sync-webdav-url').value = v.webdavUrl || '';
-      $('sync-webdav-user').value = v.webdavUser || '';
-      $('sync-webdav-pass').value = '';
-      $('sync-webdav-pass').placeholder = v.hasWebdavPass ? 'Saved (leave blank to keep)' : 'App password';
-      $('sync-folder-path').value = v.folderPath || '';
-      $('sync-auto-pull').checked = Boolean(v.autoPullOnAppOpen);
-      $('sync-auto-push').checked = Boolean(v.autoPushOnAppClose);
-      $('sync-stop-empty').checked = Boolean(v.stopOnlyIfEmpty);
-      $('sync-include-addons').checked = Boolean(v.includeAddons);
-      toggleSyncProviderFields();
+      if (!rosterOnly) {
+        $('sync-provider').value = v.provider || 'none';
+        $('sync-hostname').value = v.hostName || '';
+        $('sync-mc-user').value = v.minecraftUsername || '';
+        $('sync-gh-repo').value = v.githubRepo || '';
+        $('sync-gh-token').value = '';
+        $('sync-gh-token').placeholder = v.hasGithubToken ? 'Saved (leave blank to keep)' : 'GitHub token (repo scope)';
+        $('sync-webdav-url').value = v.webdavUrl || '';
+        $('sync-webdav-user').value = v.webdavUser || '';
+        $('sync-webdav-pass').value = '';
+        $('sync-webdav-pass').placeholder = v.hasWebdavPass ? 'Saved (leave blank to keep)' : 'App password';
+        $('sync-folder-path').value = v.folderPath || '';
+        $('sync-auto-pull').checked = Boolean(v.autoPullOnAppOpen);
+        $('sync-auto-push').checked = Boolean(v.autoPushOnAppClose);
+        $('sync-stop-empty').checked = Boolean(v.stopOnlyIfEmpty);
+        $('sync-include-addons').checked = Boolean(v.includeAddons);
+        toggleSyncProviderFields();
+      }
 
       const line = $('sync-status-line');
       line.className = 'update-status-line';
@@ -559,7 +570,9 @@
       }
       renderSyncMembers(serverId, v);
     } catch (err) {
-      toast(`Sync status failed: ${err.message}`, 'error');
+      if (!rosterOnly) {
+        toast(`Sync status failed: ${err.message}`, 'error');
+      }
     }
   }
 

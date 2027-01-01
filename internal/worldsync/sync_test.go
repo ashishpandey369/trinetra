@@ -247,3 +247,34 @@ func TestInviteAndTeamRoles(t *testing.T) {
 		t.Fatal("expected revoked friend to be blocked from pulling")
 	}
 }
+
+func TestOneSecondHeartbeatLoop(t *testing.T) {
+	shared := t.TempDir()
+	dir := t.TempDir()
+	m, err := NewManager(filepath.Join(t.TempDir(), "ws.json"), t.TempDir(), ServerHooks{
+		Dir:         func(string) string { return dir },
+		Meta:        func(string) (string, string, string, bool) { return "SMP", "paper", "1.21.4", true },
+		IsRunning:   func(string) bool { return true },
+		OnlineCount: func(string) int { return 2 },
+		StopAndWait: func(string, time.Duration) error { return nil },
+		JoinAddress: func(string) string { return "localhost:25565" },
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.SaveConfig("smp", Config{
+		Provider:   ProviderFolder,
+		FolderPath: shared,
+		HostName:   "FastHost",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	m.StartHeartbeat()
+	defer m.StopHeartbeat()
+
+	time.Sleep(2400 * time.Millisecond)
+	v := m.GetView(context.Background(), "smp", true)
+	if len(v.Members) != 1 || !v.Members[0].Online || v.Members[0].PlayersOnline != 2 {
+		t.Fatalf("expected live 1s heartbeat member online with 2 players, got %+v", v.Members)
+	}
+}
