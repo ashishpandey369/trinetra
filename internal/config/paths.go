@@ -6,7 +6,7 @@ import (
 	"runtime"
 )
 
-const AppVersion = "1.5.5"
+const AppVersion = "1.5.6"
 
 // RepoOwner and RepoName point to the GitHub repository used for self-updates.
 const (

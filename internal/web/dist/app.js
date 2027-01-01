@@ -279,6 +279,11 @@
       verifyBadge.textContent = srv.whitelistEnabled ? 'Offline Mode · Whitelist ON' : 'Offline Mode (Unverified)';
     }
 
+    if (state.lastCloudCheckId !== srv.id) {
+      state.lastCloudCheckId = srv.id;
+      updateHeaderCloudBadge(srv.id);
+    }
+
     $('srv-build-badge').textContent = srv.buildLabel || `${srv.type} ${srv.mcVersion}`;
     $('srv-java-badge').textContent = `Java ${srv.javaMajor || '?'}`;
     $('srv-mem-badge').textContent = `${srv.memoryMB} MB RAM`;
@@ -513,6 +518,88 @@
   }
 
   // --- Cloud World Sync & Hand-off ---
+  function setCloudBanner(boxId, dotId, textId, status, message) {
+    const box = $(boxId);
+    const dot = $(dotId);
+    const text = $(textId);
+    if (!box || !dot || !text) return;
+    box.classList.remove('hidden', 'connected', 'disconnected', 'checking');
+    dot.classList.remove('online', 'offline', 'error');
+    if (status === 'connected') {
+      box.classList.add('connected');
+      dot.classList.add('online');
+    } else if (status === 'disconnected') {
+      box.classList.add('disconnected');
+      dot.classList.add('error');
+    } else if (status === 'checking') {
+      box.classList.add('checking');
+      dot.classList.add('offline');
+    } else {
+      dot.classList.add('offline');
+    }
+    text.textContent = message;
+  }
+
+  function applyHeaderCloudPill(stateKind, label) {
+    const pill = $('srv-cloud-badge');
+    if (!pill) return;
+    pill.classList.remove('connected', 'disconnected');
+    if (stateKind === 'connected') pill.classList.add('connected');
+    if (stateKind === 'disconnected') pill.classList.add('disconnected');
+    pill.textContent = label;
+  }
+
+  async function updateHeaderCloudBadge(serverId) {
+    try {
+      const v = await api(`/api/servers/${encodeURIComponent(serverId)}/sync?remote=true`);
+      if (state.selectedId !== serverId) return;
+      if (!v.provider || v.provider === 'none') {
+        applyHeaderCloudPill('none', 'Cloud: Not Set Up');
+      } else if (v.remoteError) {
+        applyHeaderCloudPill('disconnected', 'Cloud: Not Connected');
+      } else {
+        applyHeaderCloudPill('connected', `Cloud: Connected (${v.provider})`);
+      }
+    } catch {
+      if (state.selectedId === serverId) {
+        applyHeaderCloudPill('disconnected', 'Cloud: Check Failed');
+      }
+    }
+  }
+
+  async function runServerCloudCheck(serverId, useFormValues) {
+    setCloudBanner('sync-conn-banner', 'sync-conn-dot', 'sync-conn-text', 'checking', 'Checking cloud connection…');
+    if (useFormValues) {
+      setCloudBanner('sync-test-result', 'sync-test-dot', 'sync-test-text', 'checking', 'Testing cloud connection (read & write)…');
+    }
+    const body = useFormValues ? {
+      provider: $('sync-provider').value,
+      githubRepo: $('sync-gh-repo').value.trim(),
+      githubToken: $('sync-gh-token').value.trim(),
+      webdavUrl: $('sync-webdav-url').value.trim(),
+      webdavUser: $('sync-webdav-user').value.trim(),
+      webdavPass: $('sync-webdav-pass').value,
+      folderPath: $('sync-folder-path').value.trim(),
+    } : {};
+    try {
+      const res = await api(`/api/servers/${encodeURIComponent(serverId)}/sync/test`, {
+        method: 'POST',
+        body: JSON.stringify(body),
+      });
+      const msg = `Connected! ${res.message || 'Cloud read & write verified.'}`;
+      setCloudBanner('sync-conn-banner', 'sync-conn-dot', 'sync-conn-text', 'connected', msg);
+      setCloudBanner('sync-test-result', 'sync-test-dot', 'sync-test-text', 'connected', msg);
+      applyHeaderCloudPill('connected', 'Cloud: Connected');
+      toast('Cloud is connected!', 'success');
+    } catch (err) {
+      const msg = `Not connected: ${err.message}`;
+      setCloudBanner('sync-conn-banner', 'sync-conn-dot', 'sync-conn-text', 'disconnected', msg);
+      setCloudBanner('sync-test-result', 'sync-test-dot', 'sync-test-text', 'disconnected', msg);
+      applyHeaderCloudPill('disconnected', 'Cloud: Not Connected');
+      toast(`Cloud not connected: ${err.message}`, 'error');
+    }
+  }
+
   function toggleSyncProviderFields() {
     const prov = $('sync-provider').value;
     $('sync-fields-github').classList.toggle('hidden', prov !== 'github');
@@ -549,14 +636,22 @@
       } else if (v.remoteError) {
         line.classList.add('error');
         line.textContent = `Cloud check error: ${v.remoteError}`;
+        setCloudBanner('sync-conn-banner', 'sync-conn-dot', 'sync-conn-text', 'disconnected', `Not connected: ${v.remoteError}`);
+        applyHeaderCloudPill('disconnected', 'Cloud: Not Connected');
       } else if (v.provider === 'none' || !v.provider) {
-        line.textContent = 'Choose a provider below (GitHub Release Slot, WebDAV Cloud Drive, or Shared Folder) and click Save Sync Settings.';
+        line.textContent = 'Choose a provider below (Koofr / WebDAV recommended — 10 GB Free) and click Save Sync Settings.';
+        setCloudBanner('sync-conn-banner', 'sync-conn-dot', 'sync-conn-text', 'none', 'Cloud not set up yet — follow Steps 1–4 below, then click Check Cloud Connection.');
+        applyHeaderCloudPill('none', 'Cloud: Not Set Up');
       } else if (!v.remoteLock) {
         line.textContent = `Configured (${v.provider}). No world pushed yet — click "Release Host & Push World" to upload Rev #1.`;
+        setCloudBanner('sync-conn-banner', 'sync-conn-dot', 'sync-conn-text', 'connected', `Cloud connected (${v.provider}) — ready to push your first world!`);
+        applyHeaderCloudPill('connected', `Cloud: Connected (${v.provider})`);
       } else {
         const lk = v.remoteLock;
         const sizeMB = ((lk.sizeBytes || 0) / (1024 * 1024)).toFixed(1);
         const when = lk.updatedAt ? new Date(lk.updatedAt).toLocaleString() : '';
+        setCloudBanner('sync-conn-banner', 'sync-conn-dot', 'sync-conn-text', 'connected', `Cloud connected (${v.provider}) · Last updated ${when}`);
+        applyHeaderCloudPill('connected', `Cloud: Connected (${v.provider})`);
         if (lk.status === 'active' && lk.machineId !== v.machineId) {
           line.classList.add('error');
           line.textContent = `Locked: currently hosted by ${lk.hostName} (Rev #${lk.revision}, ${sizeMB} MB · ${when}).`;
@@ -1616,6 +1711,11 @@
   function bindEvents() {
     $('btn-new-server').addEventListener('click', openCreateModal);
     $('btn-empty-create').addEventListener('click', openCreateModal);
+    $('srv-cloud-badge').addEventListener('click', () => {
+      switchTab('sync');
+      const srv = getSelectedServer();
+      if (srv) runServerCloudCheck(srv.id, false);
+    });
     const openInviteModal = () => {
       $('invite-preview-box').classList.add('hidden');
       $('modal-invite-join').showModal();
@@ -1918,6 +2018,7 @@
         $('create-form').reset();
         $('create-koofr-folder').value = 'MineHost-SMP';
         $('create-koofr-url-preview').textContent = 'https://app.koofr.net/dav/Koofr/MineHost-SMP';
+        $('create-cloud-status').classList.add('hidden');
         $('create-mem-range').value = '2048';
         $('create-mem-label').textContent = '2048 MB';
         $('create-port').value = '25565';
@@ -2093,26 +2194,35 @@
       toggleSyncProviderFields();
       toast('Filled Koofr WebDAV URL — enter your email and App Password, then click Test Connection.');
     });
-    $('btn-sync-test').addEventListener('click', async () => {
-      const srv = getSelectedServer();
-      if (!srv) return;
+    $('btn-create-check-cloud').addEventListener('click', async () => {
+      const kEmail = $('create-koofr-email').value.trim();
+      const kPass = $('create-koofr-pass').value;
+      const kFolder = ($('create-koofr-folder').value.trim() || 'MineHost-SMP').replace(/^\/+|\/+$/g, '');
+      setCloudBanner('create-cloud-status', 'create-cloud-dot', 'create-cloud-text', 'checking', 'Checking Koofr cloud connection…');
       try {
-        const res = await api(`/api/servers/${encodeURIComponent(srv.id)}/sync/test`, {
+        const res = await api('/api/sync/test', {
           method: 'POST',
           body: JSON.stringify({
-            provider: $('sync-provider').value,
-            githubRepo: $('sync-gh-repo').value.trim(),
-            githubToken: $('sync-gh-token').value.trim(),
-            webdavUrl: $('sync-webdav-url').value.trim(),
-            webdavUser: $('sync-webdav-user').value.trim(),
-            webdavPass: $('sync-webdav-pass').value,
-            folderPath: $('sync-folder-path').value.trim(),
+            provider: 'webdav',
+            webdavUrl: `https://app.koofr.net/dav/Koofr/${kFolder}`,
+            webdavUser: kEmail,
+            webdavPass: kPass,
           }),
         });
-        toast(res.message || 'Connection verified!', 'success');
+        setCloudBanner('create-cloud-status', 'create-cloud-dot', 'create-cloud-text', 'connected', `Connected! ${res.message || 'Ready to sync worlds & invite friends.'}`);
+        toast('Koofr cloud connected!', 'success');
       } catch (err) {
-        toast(`Connection failed: ${err.message}`, 'error');
+        setCloudBanner('create-cloud-status', 'create-cloud-dot', 'create-cloud-text', 'disconnected', `Not connected: ${err.message}`);
+        toast(`Cloud check failed: ${err.message}`, 'error');
       }
+    });
+    $('btn-sync-check-top').addEventListener('click', () => {
+      const srv = getSelectedServer();
+      if (srv) runServerCloudCheck(srv.id, false);
+    });
+    $('btn-sync-test').addEventListener('click', () => {
+      const srv = getSelectedServer();
+      if (srv) runServerCloudCheck(srv.id, true);
     });
     $('sync-provider').addEventListener('change', toggleSyncProviderFields);
     $('btn-sync-refresh').addEventListener('click', () => {

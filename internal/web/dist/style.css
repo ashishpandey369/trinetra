@@ -1428,6 +1428,70 @@ input:focus, select:focus, textarea:focus, button:focus-visible {
 .role-revoked { background: rgba(127, 29, 29, 0.35); color: #f87171; border-color: rgba(239, 68, 68, 0.4); }
 .role-hosting { background: rgba(16, 185, 129, 0.2); color: #6ee7b7; border-color: rgba(16, 185, 129, 0.45); }
 
+/* Cloud Connection Status Pill & Check Banner */
+.cloud-chip {
+  cursor: pointer;
+  background: var(--bg-input);
+  border-color: var(--border);
+}
+
+.cloud-chip.connected {
+  background: rgba(16, 185, 129, 0.16);
+  color: #6ee7b7;
+  border-color: rgba(16, 185, 129, 0.45);
+}
+
+.cloud-chip.disconnected {
+  background: rgba(239, 68, 68, 0.16);
+  color: #fca5a5;
+  border-color: rgba(239, 68, 68, 0.45);
+}
+
+.cloud-check-banner {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 9px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-input);
+  font-size: 12.5px;
+  color: var(--text-muted);
+}
+
+.cloud-check-banner.connected {
+  background: rgba(16, 185, 129, 0.14);
+  border-color: rgba(16, 185, 129, 0.45);
+  color: #a7f3d0;
+}
+
+.cloud-check-banner.disconnected {
+  background: rgba(239, 68, 68, 0.14);
+  border-color: rgba(239, 68, 68, 0.45);
+  color: #fca5a5;
+}
+
+.cloud-check-banner.checking {
+  background: rgba(59, 130, 246, 0.12);
+  border-color: rgba(59, 130, 246, 0.4);
+  color: #bfdbfe;
+}
+
+.presence-dot.error {
+  background: #ef4444;
+  box-shadow: 0 0 0 3px rgba(239, 68, 68, 0.2);
+}
+
+.setup-steps-list {
+  margin: 8px 0 4px;
+  padding-left: 18px;
+  font-size: 12.5px;
+  color: var(--text-muted);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
 .btn:disabled {
   opacity: 0.5;
   cursor: not-allowed;

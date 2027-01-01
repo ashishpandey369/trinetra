@@ -121,6 +121,7 @@
                 <h1 id="srv-name">Server</h1>
                 <span id="srv-status-badge" class="status-badge">stopped</span>
                 <span id="srv-verify-badge" class="meta-chip verify-chip">Mojang Verified</span>
+                <button type="button" id="srv-cloud-badge" class="meta-chip cloud-chip" title="Click to open Cloud Sync & check cloud connection">Cloud: Check…</button>
               </div>
               <div class="detail-meta-row">
                 <span id="srv-build-badge" class="meta-chip">Paper</span>
@@ -375,9 +376,17 @@
                 <div class="section-intro compact">
                   <div>
                     <h2>Cloud World Sync &amp; Host Hand-off</h2>
-                    <p>Auto-push your world when you close TLauncher and auto-pull when your friend opens theirs — no extra sync apps required with GitHub Release Slot or WebDAV.</p>
+                    <p>Follow the steps below once to connect your cloud drive, then click <strong>Check Cloud Connection</strong> anytime to verify it is connected.</p>
                   </div>
-                  <button type="button" id="btn-sync-refresh" class="btn btn-secondary btn-sm">Check Cloud</button>
+                  <div class="inline-actions-row">
+                    <button type="button" id="btn-sync-check-top" class="btn btn-primary btn-sm">Check Cloud Connection</button>
+                    <button type="button" id="btn-sync-refresh" class="btn btn-secondary btn-sm">Refresh Status</button>
+                  </div>
+                </div>
+
+                <div id="sync-conn-banner" class="cloud-check-banner">
+                  <span class="presence-dot offline" id="sync-conn-dot"></span>
+                  <span id="sync-conn-text">Not checked yet — click <strong>Check Cloud Connection</strong> to test.</span>
                 </div>
 
                 <div id="sync-status-line" class="update-status-line">Cloud sync not configured yet.</div>
@@ -499,13 +508,13 @@
                       <input type="password" id="sync-webdav-pass" placeholder="Leave blank to keep saved password" autocomplete="off">
                     </label>
                   </div>
-                  <details class="verify-guide">
-                    <summary>How to get your Koofr values (one-time 2-min setup)</summary>
+                  <details class="verify-guide" open>
+                    <summary>Step-by-step Koofr setup (one-time 2-min setup)</summary>
                     <ol>
-                      <li>Create a free 10 GB account at <a href="https://koofr.net" target="_blank" rel="noopener noreferrer">koofr.net</a> and make a folder named <code>MineHost-SMP</code>.</li>
-                      <li>Go to <a href="https://app.koofr.net/app/admin/preferences/password" target="_blank" rel="noopener noreferrer">Koofr → Preferences → Password</a> → scroll to <strong>App passwords</strong> → name it <code>MineHost</code> → click <strong>Generate</strong>.</li>
-                      <li>Paste your <strong>Koofr email</strong>, that <strong>App Password</strong> (not your main login password), and URL <code>https://app.koofr.net/dav/Koofr/MineHost-SMP</code> above.</li>
-                      <li>Click <strong>Test Connection</strong>, then <strong>Save Sync Settings</strong>. You never have to do this again!</li>
+                      <li><strong>Step 1:</strong> Click <strong>Click Here to Create Account</strong> above to make a free 10 GB account at <a href="https://koofr.net" target="_blank" rel="noopener noreferrer">koofr.net</a>.</li>
+                      <li><strong>Step 2:</strong> Click <strong>Get App Password</strong> above → scroll to <strong>App passwords</strong> → name it <code>MineHost</code> → click <strong>Generate</strong>.</li>
+                      <li><strong>Step 3:</strong> Enter your <strong>Koofr email</strong>, that <strong>generated App Password</strong> (NOT your login password), and URL <code>https://app.koofr.net/dav/Koofr/MineHost-SMP</code> (or click <strong>Fill Koofr URL</strong>).</li>
+                      <li><strong>Step 4:</strong> Click <strong>Check Cloud Connection</strong> below, then click <strong>Save Sync Settings</strong>.</li>
                     </ol>
                   </details>
                 </div>
@@ -549,8 +558,13 @@
                   </label>
                 </div>
 
+                <div id="sync-test-result" class="cloud-check-banner hidden">
+                  <span class="presence-dot offline" id="sync-test-dot"></span>
+                  <span id="sync-test-text"></span>
+                </div>
+
                 <div class="form-actions" style="gap:8px">
-                  <button type="button" id="btn-sync-test" class="btn btn-secondary">Test Connection</button>
+                  <button type="button" id="btn-sync-test" class="btn btn-secondary">Check Cloud Connection</button>
                   <button type="submit" class="btn btn-primary">Save Sync Settings</button>
                 </div>
               </form>
@@ -1016,21 +1030,20 @@
         <div class="verify-guide koofr-setup-card">
           <div class="field-row">
             <div>
-              <strong>Optional: One-Time Koofr Cloud Sync Setup (10 GB Free)</strong>
-              <p class="muted-text" style="margin:4px 0 0">Auto-push your world when closing TLauncher and auto-pull when your friend opens theirs — no extra apps needed.</p>
+              <strong>Connect Your Cloud Drive (One-Time Setup — Recommended)</strong>
+              <p class="muted-text" style="margin:4px 0 0">Lets you invite friends in 1 click, see who is online, and auto-sync your world when closing/opening TLauncher.</p>
             </div>
           </div>
-          <div class="inline-actions-row" style="margin:10px 0">
+          <ol class="setup-steps-list">
+            <li><strong>Step 1:</strong> Create a free 10 GB Koofr account (skip if you already have one).</li>
+            <li><strong>Step 2:</strong> Generate an <strong>App Password</strong> (name it <code>MineHost</code>) — do NOT use your main login password.</li>
+          </ol>
+          <div class="inline-actions-row" style="margin:8px 0 10px">
             <a href="https://koofr.net" target="_blank" rel="noopener noreferrer" class="btn btn-primary btn-sm">Click Here to Create Account</a>
             <a href="https://app.koofr.net/app/admin/preferences/password" target="_blank" rel="noopener noreferrer" class="btn btn-secondary btn-sm">Get App Password</a>
           </div>
-          <details>
-            <summary>Already created an account? Enter your 3 one-time values</summary>
-            <ol>
-              <li>Create a folder in Koofr (e.g. <code>MineHost-SMP</code>).</li>
-              <li>Click <strong>Get App Password</strong> above → <strong>App passwords</strong> → name it <code>MineHost</code> → click <strong>Generate</strong>.</li>
-              <li>Enter these 3 values below (saved permanently on disk — one-time setup!):</li>
-            </ol>
+          <details open>
+            <summary>Step 3 &amp; 4: Enter your 3 values &amp; check cloud connection</summary>
             <div class="form-grid" style="margin-top:8px">
               <label class="field">
                 <span>Koofr Email</span>
@@ -1046,6 +1059,14 @@
               <input type="text" id="create-koofr-folder" value="MineHost-SMP" placeholder="MineHost-SMP" autocomplete="off">
               <small class="muted-text">URL used: <code id="create-koofr-url-preview">https://app.koofr.net/dav/Koofr/MineHost-SMP</code></small>
             </label>
+            <div class="inline-actions-row" style="margin-top:10px; align-items:center">
+              <button type="button" id="btn-create-check-cloud" class="btn btn-secondary btn-sm">Check Cloud Connection</button>
+              <span class="muted-text">Verify before creating the server</span>
+            </div>
+            <div id="create-cloud-status" class="cloud-check-banner hidden" style="margin-top:8px">
+              <span class="presence-dot offline" id="create-cloud-dot"></span>
+              <span id="create-cloud-text"></span>
+            </div>
           </details>
         </div>
 
