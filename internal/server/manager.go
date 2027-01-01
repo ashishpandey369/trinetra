@@ -69,6 +69,7 @@ type View struct {
 	HasServerJar     bool     `json:"hasServerJar"`
 	OnlineMode       bool     `json:"onlineMode"`
 	WhitelistEnabled bool     `json:"whitelistEnabled"`
+	Stats            Stats    `json:"stats"`
 }
 
 // CreateRequest captures user input from the Create Server wizard.
@@ -91,10 +92,14 @@ type managedServer struct {
 	setupTotal   int64
 	errorMessage string
 	startedAt    *time.Time
-	cmd          *exec.Cmd
-	stdin        io.WriteCloser
-	console      *ConsoleBuffer
-	doneCh       chan struct{}
+	cmd           *exec.Cmd
+	stdin         io.WriteCloser
+	console       *ConsoleBuffer
+	doneCh        chan struct{}
+	onlinePlayers map[string]struct{}
+	lastTPS       string
+	lastCPU       *cpuSample
+	lastCPUPct    float64
 }
 
 // EventCallback receives server lifecycle notifications (online, stopped, error, ready).
@@ -240,6 +245,7 @@ func (m *Manager) buildViewLocked(ms *managedServer, localIPs []string) View {
 		v.HasServerJar = true
 	}
 	v.OnlineMode = true
+	maxPlayers := 20
 	if props, err := ReadProperties(ms.dir); err == nil {
 		if strings.EqualFold(props["online-mode"], "false") {
 			v.OnlineMode = false
@@ -247,7 +253,9 @@ func (m *Manager) buildViewLocked(ms *managedServer, localIPs []string) View {
 		if strings.EqualFold(props["white-list"], "true") {
 			v.WhitelistEnabled = true
 		}
+		maxPlayers = parseMaxPlayers(props)
 	}
+	v.Stats = ms.computeStatsLocked(maxPlayers)
 	v.DirSizeBytes = CalcDirSize(ms.dir)
 	return v
 }
@@ -668,6 +676,9 @@ func (m *Manager) Start(id string) error {
 			line := scanner.Text()
 			level := DetectLogLevel(line)
 			ms.console.Append(level, line)
+			m.mu.Lock()
+			ms.trackPlayerAndTPS(line)
+			m.mu.Unlock()
 			if strings.Contains(line, "Done (") && strings.Contains(line, "! For help, type \"help\"") {
 				var notifyName, notifyID string
 				var notifyPort int
@@ -697,6 +708,10 @@ func (m *Manager) Start(id string) error {
 		ms.cmd = nil
 		ms.stdin = nil
 		ms.startedAt = nil
+		ms.onlinePlayers = nil
+		ms.lastTPS = ""
+		ms.lastCPU = nil
+		ms.lastCPUPct = 0
 		evID = ms.cfg.ID
 		if err != nil && prevStatus != StatusStopping {
 			ms.status = StatusError
