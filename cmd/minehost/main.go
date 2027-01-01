@@ -20,6 +20,7 @@ import (
 	"minehost/internal/network"
 	"minehost/internal/notify"
 	"minehost/internal/server"
+	"minehost/internal/tray"
 	"minehost/internal/updater"
 	"minehost/internal/web"
 )
@@ -30,6 +31,7 @@ func main() {
 	dataDir := flag.String("data-dir", "", "Custom directory to store servers, Java runtimes, and config")
 	noBrowser := flag.Bool("no-browser", false, "Do not automatically open the app window / browser")
 	appMode := flag.Bool("app-mode", true, "Open MineHost in a standalone desktop app window when Chrome/Edge/Chromium is installed")
+	enableTray := flag.Bool("tray", true, "Run with a background system tray icon (Windows & Linux desktop)")
 	installShortcut := flag.Bool("install-shortcut", false, "Create a Desktop/Start Menu/Application Launcher shortcut and exit")
 	showVersion := flag.Bool("version", false, "Print version and exit")
 	flag.Parse()
@@ -132,7 +134,25 @@ func main() {
 
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
+
+	stopTray := func() {}
+	if *enableTray {
+		pngBytes, icoBytes := web.EmbeddedIcon()
+		stopTray = tray.Start(tray.Options{
+			Tooltip: fmt.Sprintf("MineHost v%s — Running in Background", config.AppVersion),
+			IconDir: paths.DataDir,
+			IconICO: icoBytes,
+			IconPNG: pngBytes,
+			OnOpen: func() {
+				_ = web.OpenAppWindow(url, *appMode)
+			},
+			OnQuit: func() {
+				sigCh <- os.Interrupt
+			},
+		})
+	}
 	<-sigCh
+	stopTray()
 
 	fmt.Println("\nShutting down MineHost and saving running servers…")
 	autoMgr.Stop()
