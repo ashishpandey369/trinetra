@@ -789,6 +789,98 @@ func (m *Manager) AutoPushOnAppClose(serverID string) error {
 	return err
 }
 
+// SnapshotInfo describes a rotating local crash-recovery zip in .minehost-autosaves/.
+type SnapshotInfo struct {
+	Name      string `json:"name"`
+	SizeBytes int64  `json:"sizeBytes"`
+	CreatedAt string `json:"createdAt"`
+}
+
+// ListLocalSnapshots returns all saved snapshots in .minehost-autosaves/, newest first.
+func (m *Manager) ListLocalSnapshots(serverID string) ([]SnapshotInfo, error) {
+	dir := m.hooks.Dir(serverID)
+	if dir == "" {
+		return nil, fmt.Errorf("server %q not found", serverID)
+	}
+	snapDir := filepath.Join(dir, ".minehost-autosaves")
+	entries, err := os.ReadDir(snapDir)
+	if os.IsNotExist(err) {
+		return []SnapshotInfo{}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var out []SnapshotInfo
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(strings.ToLower(e.Name()), ".zip") {
+			continue
+		}
+		info, iErr := e.Info()
+		if iErr != nil {
+			continue
+		}
+		out = append(out, SnapshotInfo{
+			Name:      e.Name(),
+			SizeBytes: info.Size(),
+			CreatedAt: info.ModTime().UTC().Format(time.RFC3339),
+		})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		return out[i].CreatedAt > out[j].CreatedAt
+	})
+	return out, nil
+}
+
+func validateSnapshotName(name string) (string, error) {
+	clean := filepath.Base(strings.TrimSpace(name))
+	if clean == "" || clean == "." || clean == ".." || !strings.HasSuffix(strings.ToLower(clean), ".zip") || strings.ContainsAny(name, `/\`) {
+		return "", fmt.Errorf("invalid snapshot filename")
+	}
+	return clean, nil
+}
+
+// RestoreLocalSnapshot restores a chosen .minehost-autosaves/ zip snapshot safely (stops server if running).
+func (m *Manager) RestoreLocalSnapshot(serverID, name string) error {
+	clean, err := validateSnapshotName(name)
+	if err != nil {
+		return err
+	}
+	dir := m.hooks.Dir(serverID)
+	if dir == "" {
+		return fmt.Errorf("server %q not found", serverID)
+	}
+	zipPath := filepath.Join(dir, ".minehost-autosaves", clean)
+	if _, err := os.Stat(zipPath); err != nil {
+		return fmt.Errorf("snapshot %q not found", clean)
+	}
+	if m.hooks.IsRunning(serverID) {
+		if err := m.hooks.StopAndWait(serverID, 30*time.Second); err != nil {
+			return fmt.Errorf("stop server before restore: %w", err)
+		}
+	}
+	if err := ExtractBundleZip(zipPath, dir); err != nil {
+		return err
+	}
+	m.emit("success", "Snapshot Restored", fmt.Sprintf("Restored %s (previous world backed up in .minehost-prev-backup/).", clean), serverID)
+	return nil
+}
+
+// DeleteLocalSnapshot deletes a saved snapshot zip from .minehost-autosaves/.
+func (m *Manager) DeleteLocalSnapshot(serverID, name string) error {
+	clean, err := validateSnapshotName(name)
+	if err != nil {
+		return err
+	}
+	dir := m.hooks.Dir(serverID)
+	if dir == "" {
+		return fmt.Errorf("server %q not found", serverID)
+	}
+	if err := os.Remove(filepath.Join(dir, ".minehost-autosaves", clean)); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return nil
+}
+
 // CreateLocalSnapshot saves a rotating crash-recovery zip snapshot inside .minehost-autosaves/
 // (keeping the newest 5 snapshots).
 func (m *Manager) CreateLocalSnapshot(serverID string) (string, int64, error) {

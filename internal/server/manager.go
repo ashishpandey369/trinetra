@@ -46,9 +46,10 @@ type Config struct {
 	JavaMajor    int                `json:"javaMajor"`
 	JavaPath     string             `json:"javaPath,omitempty"`
 	EULAAccepted bool               `json:"eulaAccepted"`
-	CreatedAt    time.Time          `json:"createdAt"`
-	LastStarted  *time.Time         `json:"lastStarted,omitempty"`
-	ExtraJVMArgs string             `json:"extraJvmArgs,omitempty"`
+	CreatedAt       time.Time          `json:"createdAt"`
+	LastStarted     *time.Time         `json:"lastStarted,omitempty"`
+	ExtraJVMArgs    string             `json:"extraJvmArgs,omitempty"`
+	AutoRestartTime string             `json:"autoRestartTime,omitempty"` // optional "HH:MM" local daily restart
 }
 
 // View is the API-friendly snapshot of a server including live status and progress.
@@ -59,6 +60,8 @@ type View struct {
 	SnapshotsDir     string   `json:"snapshotsDir"`
 	SnapshotCount    int      `json:"snapshotCount"`
 	LastSavedAt      *string  `json:"lastSavedAt,omitempty"`
+	HasIcon          bool     `json:"hasIcon"`
+	CrashHint        string   `json:"crashHint,omitempty"`
 	DirSizeBytes     int64    `json:"dirSizeBytes"`
 	Status           Status   `json:"status"`
 	PID              int      `json:"pid,omitempty"`
@@ -98,6 +101,7 @@ type managedServer struct {
 	setupBytes    int64
 	setupTotal    int64
 	errorMessage  string
+	crashHint     string
 	authErrorHint string
 	startedAt     *time.Time
 	lastSavedAt   *time.Time
@@ -239,6 +243,8 @@ func (m *Manager) buildViewLocked(ms *managedServer, localIPs []string) View {
 		SetupBytes:    ms.setupBytes,
 		SetupTotal:    ms.setupTotal,
 		ErrorMessage:  ms.errorMessage,
+		CrashHint:     ms.crashHint,
+		HasIcon:       HasServerIcon(ms.dir),
 		LocalIPs:      localIPs,
 		JoinLocal:     fmt.Sprintf("localhost:%d", port),
 		AuthErrorHint: ms.authErrorHint,
@@ -542,14 +548,15 @@ func (m *Manager) AcceptEULA(id string) error {
 	return nil
 }
 
-// UpdateConfig updates non-destructive runtime parameters (name, memory, port, extra JVM args).
-func (m *Manager) UpdateConfig(id string, name string, memoryMB, port int, extraJVMArgs string) (View, error) {
+// UpdateConfig updates non-destructive runtime parameters (name, memory, port, extra JVM args, daily auto-restart).
+func (m *Manager) UpdateConfig(id string, name string, memoryMB, port int, extraJVMArgs string, autoRestartTime string) (View, error) {
 	m.mu.Lock()
 	ms, ok := m.servers[id]
 	if !ok {
 		m.mu.Unlock()
 		return View{}, fmt.Errorf("server %q not found", id)
 	}
+	ms.cfg.AutoRestartTime = strings.TrimSpace(autoRestartTime)
 	if name = strings.TrimSpace(name); name != "" {
 		ms.cfg.Name = name
 	}
@@ -760,16 +767,49 @@ func (m *Manager) Start(id string) error {
 				m.mu.Unlock()
 				if notifyID != "" {
 					m.emitEvent("success", "Server is ONLINE", fmt.Sprintf("%s is ready at localhost:%d", notifyName, notifyPort), notifyID)
-					// Start 1-minute automatic world flush so a sudden power cut loses at most ~1 minute.
+					// Start 1-minute automatic world flush + optional daily auto-restart watcher.
 					go func(id string, stop <-chan struct{}) {
 						t := time.NewTicker(1 * time.Minute)
 						defer t.Stop()
+						lastRestartDate := ""
+						warned5 := ""
+						warned1 := ""
 						for {
 							select {
 							case <-stop:
 								return
 							case <-t.C:
 								_ = m.SendCommand(id, "save-all")
+								m.mu.Lock()
+								srv := m.servers[id]
+								target := ""
+								if srv != nil {
+									target = strings.TrimSpace(srv.cfg.AutoRestartTime)
+								}
+								m.mu.Unlock()
+								if target == "" {
+									continue
+								}
+								now := time.Now()
+								today := now.Format("2006-01-02")
+								parsed, pErr := time.Parse("15:04", target)
+								if pErr != nil {
+									continue
+								}
+								scheduled := time.Date(now.Year(), now.Month(), now.Day(), parsed.Hour(), parsed.Minute(), 0, 0, now.Location())
+								diff := scheduled.Sub(now)
+								if diff > 4*time.Minute && diff <= 5*time.Minute+30*time.Second && warned5 != today {
+									warned5 = today
+									_ = m.SendCommand(id, "say [MineHost] Scheduled daily restart in 5 minutes!")
+								} else if diff > 30*time.Second && diff <= 90*time.Second && warned1 != today {
+									warned1 = today
+									_ = m.SendCommand(id, "say [MineHost] Scheduled daily restart in 1 minute! Saving world...")
+								} else if diff <= 30*time.Second && diff >= -60*time.Second && lastRestartDate != today {
+									lastRestartDate = today
+									_ = m.SendCommand(id, "say [MineHost] Restarting server now — back online in a moment!")
+									go func() { _ = m.Restart(id) }()
+									return
+								}
 							}
 						}
 					}(notifyID, doneCh)
@@ -797,12 +837,20 @@ func (m *Manager) Start(id string) error {
 		if err != nil && prevStatus != StatusStopping {
 			ms.status = StatusError
 			ms.errorMessage = fmt.Sprintf("server exited with error: %v", err)
+			ms.crashHint = diagnoseCrash(ms.console.Snapshot())
 			ms.console.Append("ERROR", ms.errorMessage)
+			if ms.crashHint != "" {
+				ms.console.Append("WARN", "Diagnosis: "+ms.crashHint)
+			}
 			evLevel = "error"
 			evTitle = "Server Crashed"
 			evMsg = fmt.Sprintf("%s stopped unexpectedly: %v", ms.cfg.Name, err)
+			if ms.crashHint != "" {
+				evMsg += " — " + ms.crashHint
+			}
 		} else {
 			ms.status = StatusStopped
+			ms.crashHint = ""
 			ms.console.Append("SYSTEM", "Server stopped.")
 			evLevel = "info"
 			evTitle = "Server Stopped"
@@ -814,6 +862,37 @@ func (m *Manager) Start(id string) error {
 	}()
 
 	return nil
+}
+
+// diagnoseCrash scans recent console output for common Minecraft server errors and returns
+// a plain-English explanation + fix hint.
+func diagnoseCrash(entries []LogEntry) string {
+	start := len(entries) - 80
+	if start < 0 {
+		start = 0
+	}
+	var b strings.Builder
+	for _, e := range entries[start:] {
+		b.WriteString(strings.ToLower(e.Line))
+		b.WriteByte('\n')
+	}
+	recent := b.String()
+	switch {
+	case strings.Contains(recent, "failed to bind to port") || strings.Contains(recent, "bindexception"):
+		return "Port is already in use by another server or app. Change Server Port in Settings or stop the other server."
+	case strings.Contains(recent, "unsupportedclassversionerror") || strings.Contains(recent, "has been compiled by a more recent version of the java runtime"):
+		return "Wrong Java version for this Minecraft version. Open Java Runtimes and install the required Temurin JRE."
+	case strings.Contains(recent, "outofmemoryerror") || strings.Contains(recent, "could not reserve enough space"):
+		return "Out of RAM (memory). Increase or adjust Memory Allocation in Settings."
+	case strings.Contains(recent, "agree to the eula"):
+		return "Minecraft EULA is not accepted yet. Click Accept EULA above to start."
+	case strings.Contains(recent, "session.lock") || strings.Contains(recent, "already locked"):
+		return "Another Minecraft process is holding this world's session.lock. Close duplicate Java processes and try again."
+	case strings.Contains(recent, "corrupt") || strings.Contains(recent, "invalid level.dat"):
+		return "World file looks corrupted. Go to Settings → Snapshots and restore your latest clean snapshot."
+	default:
+		return ""
+	}
 }
 
 // SendCommand writes a console command to a running server's stdin.

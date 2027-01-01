@@ -143,6 +143,12 @@ func NewHandler(
 	h.mux.HandleFunc("POST /api/servers/{id}/sync/invite", h.handleSyncInvite)
 	h.mux.HandleFunc("POST /api/servers/{id}/sync/heartbeat", h.handleSyncHeartbeat)
 	h.mux.HandleFunc("POST /api/servers/{id}/snapshot", h.handleServerSnapshot)
+	h.mux.HandleFunc("GET /api/servers/{id}/snapshots", h.handleServerSnapshotsList)
+	h.mux.HandleFunc("POST /api/servers/{id}/snapshots/restore", h.handleServerSnapshotRestore)
+	h.mux.HandleFunc("DELETE /api/servers/{id}/snapshots/{name}", h.handleServerSnapshotDelete)
+	h.mux.HandleFunc("GET /api/servers/{id}/icon", h.handleServerIconGet)
+	h.mux.HandleFunc("POST /api/servers/{id}/icon", h.handleServerIconUpload)
+	h.mux.HandleFunc("GET /api/servers/{id}/logs/download", h.handleLogsDownload)
 	h.mux.HandleFunc("POST /api/servers/{id}/sync/members/{machineId}/role", h.handleSyncMemberRole)
 	h.mux.HandleFunc("GET /api/servers/{id}/sync/export", h.handleSyncExport)
 	h.mux.HandleFunc("POST /api/servers/{id}/sync/import", h.handleSyncImport)
@@ -621,17 +627,18 @@ func (h *Handler) handleServerGet(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) handleServerUpdate(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Name         string `json:"name"`
-		MemoryMB     int    `json:"memoryMB"`
-		Port         int    `json:"port"`
-		ExtraJVMArgs string `json:"extraJvmArgs"`
+		Name            string `json:"name"`
+		MemoryMB        int    `json:"memoryMB"`
+		Port            int    `json:"port"`
+		ExtraJVMArgs    string `json:"extraJvmArgs"`
+		AutoRestartTime string `json:"autoRestartTime"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid JSON body")
 		return
 	}
 	id := r.PathValue("id")
-	view, err := h.serverMgr.UpdateConfig(id, body.Name, body.MemoryMB, body.Port, body.ExtraJVMArgs)
+	view, err := h.serverMgr.UpdateConfig(id, body.Name, body.MemoryMB, body.Port, body.ExtraJVMArgs, body.AutoRestartTime)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -756,6 +763,110 @@ func (h *Handler) handleServerSnapshot(w http.ResponseWriter, r *http.Request) {
 		"path":      path,
 		"sizeBytes": size,
 	})
+}
+
+func (h *Handler) handleServerSnapshotsList(w http.ResponseWriter, r *http.Request) {
+	if h.syncMgr == nil {
+		writeError(w, http.StatusServiceUnavailable, "snapshot manager unavailable")
+		return
+	}
+	snaps, err := h.syncMgr.ListLocalSnapshots(r.PathValue("id"))
+	if err != nil {
+		writeError(w, http.StatusNotFound, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"snapshots": snaps})
+}
+
+func (h *Handler) handleServerSnapshotRestore(w http.ResponseWriter, r *http.Request) {
+	if h.syncMgr == nil {
+		writeError(w, http.StatusServiceUnavailable, "snapshot manager unavailable")
+		return
+	}
+	var req struct {
+		Name string `json:"name"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON body")
+		return
+	}
+	if err := h.syncMgr.RestoreLocalSnapshot(r.PathValue("id"), req.Name); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "restored", "name": req.Name})
+}
+
+func (h *Handler) handleServerSnapshotDelete(w http.ResponseWriter, r *http.Request) {
+	if h.syncMgr == nil {
+		writeError(w, http.StatusServiceUnavailable, "snapshot manager unavailable")
+		return
+	}
+	if err := h.syncMgr.DeleteLocalSnapshot(r.PathValue("id"), r.PathValue("name")); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
+}
+
+func (h *Handler) handleServerIconGet(w http.ResponseWriter, r *http.Request) {
+	dir := h.serverMgr.Dir(r.PathValue("id"))
+	if dir == "" {
+		writeError(w, http.StatusNotFound, "server not found")
+		return
+	}
+	iconPath := filepath.Join(dir, "server-icon.png")
+	if _, err := os.Stat(iconPath); err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Content-Type", "image/png")
+	http.ServeFile(w, r, iconPath)
+}
+
+func (h *Handler) handleServerIconUpload(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	dir := h.serverMgr.Dir(id)
+	if dir == "" {
+		writeError(w, http.StatusNotFound, "server not found")
+		return
+	}
+	if err := r.ParseMultipartForm(10 << 20); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid image upload form")
+		return
+	}
+	file, _, err := r.FormFile("icon")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "missing 'icon' image file")
+		return
+	}
+	defer file.Close()
+	if err := server.SaveServerIcon(dir, file); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if h.notifier != nil {
+		h.notifier.Emit("success", "Server Icon Updated", "Saved 64×64 server-icon.png (restart server to show in Minecraft).", id)
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "saved"})
+}
+
+func (h *Handler) handleLogsDownload(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	console, err := h.serverMgr.Console(id)
+	if err != nil {
+		writeError(w, http.StatusNotFound, err.Error())
+		return
+	}
+	entries := console.Snapshot()
+	var b strings.Builder
+	for _, e := range entries {
+		fmt.Fprintf(&b, "[%s] [%s] %s\n", e.Timestamp, e.Level, e.Line)
+	}
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s-console.log"`, id))
+	_, _ = io.WriteString(w, b.String())
 }
 
 func (h *Handler) handlePropertiesGet(w http.ResponseWriter, r *http.Request) {
