@@ -330,7 +330,7 @@ func (m *Manager) installAsync() {
 	if m.onBeforeRestart != nil {
 		m.onBeforeRestart()
 	}
-	cmd := exec.Command(exePath, os.Args[1:]...)
+	cmd := exec.Command(exePath, relaunchArgs(os.Args[1:])...)
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
 	cmd.Stdin = os.Stdin
@@ -341,8 +341,25 @@ func (m *Manager) installAsync() {
 	os.Exit(0)
 }
 
+// relaunchArgs preserves user flags while ensuring -no-browser is set so an in-app update
+// reloads the already-open dashboard window instead of spawning a duplicate tab/window.
+func relaunchArgs(existing []string) []string {
+	out := make([]string, 0, len(existing)+1)
+	hasNoBrowser := false
+	for _, a := range existing {
+		out = append(out, a)
+		if a == "-no-browser" || a == "--no-browser" || strings.HasPrefix(a, "-no-browser=") || strings.HasPrefix(a, "--no-browser=") {
+			hasNoBrowser = true
+		}
+	}
+	if !hasNoBrowser {
+		out = append(out, "-no-browser")
+	}
+	return out
+}
+
 func (m *Manager) launchWindowsUpdater(exePath, newPath string) error {
-	args := os.Args[1:]
+	args := relaunchArgs(os.Args[1:])
 	pid := os.Getpid()
 	psHelper := filepath.Join(filepath.Dir(exePath), "minehost-update.ps1")
 	psExe := strings.ReplaceAll(exePath, "'", "''")
