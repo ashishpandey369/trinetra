@@ -575,11 +575,12 @@ func (h *Handler) handlePlayerAction(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid JSON body")
 		return
 	}
-	if err := h.serverMgr.PlayerAction(r.PathValue("id"), r.PathValue("action"), body.Username, body.Reason); err != nil {
+	info, err := h.serverMgr.PlayerAction(r.PathValue("id"), r.PathValue("action"), body.Username, body.Reason)
+	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+	writeJSON(w, http.StatusOK, info)
 }
 
 func (h *Handler) handleVerificationPut(w http.ResponseWriter, r *http.Request) {
