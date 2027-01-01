@@ -56,6 +56,9 @@
           <span id="topbar-version-pill" class="version-pill">v—</span>
           <span id="update-dot" class="update-dot hidden" title="Update available"></span>
         </button>
+        <button type="button" id="btn-join-invite" class="btn btn-secondary" title="Paste a friend's invite code to auto-setup their shared server">
+          Join with Invite
+        </button>
         <button type="button" id="btn-new-server" class="btn btn-primary">
           <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true">
             <line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/>
@@ -105,6 +108,7 @@
             </div>
             <div class="empty-actions">
               <button type="button" id="btn-empty-create" class="btn btn-primary btn-lg">Create Your First Server</button>
+              <button type="button" id="btn-empty-invite" class="btn btn-secondary btn-lg">Join Friend's Server (Invite)</button>
               <button type="button" id="btn-empty-shortcut" class="btn btn-secondary btn-lg">Install Desktop Shortcut</button>
             </div>
           </div>
@@ -386,6 +390,56 @@
                 </div>
               </div>
 
+              <div class="settings-card">
+                <div class="section-intro compact">
+                  <div>
+                    <h2>Online Friends &amp; Admins</h2>
+                    <p>See which friends have MineHost open, who is hosting right now (with join address), and promote anyone to <strong>Admin</strong> or <strong>Co-Host</strong> so anyone can play at any time.</p>
+                  </div>
+                  <button type="button" id="btn-sync-heartbeat" class="btn btn-secondary btn-sm">Refresh Roster</button>
+                </div>
+                <div id="sync-members-list" class="roster-list">
+                  <p class="player-empty">Configure Cloud Sync and share an invite code to see friends here.</p>
+                </div>
+              </div>
+
+              <div class="settings-card">
+                <h2>Invite Friends (1-Click Auto-Setup)</h2>
+                <p class="muted-text">Push your server version, settings, and Cloud Sync setup in a single invite code — your friend pastes it in <strong>Join with Invite</strong> and everything configures automatically.</p>
+                <div class="form-grid" style="margin-top:8px">
+                  <label class="field">
+                    <span>Friend Role</span>
+                    <select id="invite-role">
+                      <option value="admin">Admin (OP + Can host anytime)</option>
+                      <option value="cohost" selected>Co-Host (Can host when you're off)</option>
+                      <option value="player">Player (See online &amp; join only)</option>
+                    </select>
+                  </label>
+                  <label class="field">
+                    <span>Friend's Minecraft Username (optional)</span>
+                    <input type="text" id="invite-mc-user" placeholder="Auto-whitelists &amp; OPs if Admin">
+                  </label>
+                </div>
+                <div class="form-grid" style="margin-top:8px">
+                  <label class="field">
+                    <span>Optional PIN Lock (extra safety)</span>
+                    <input type="password" id="invite-pin" placeholder="Leave blank for 1-click paste" autocomplete="off">
+                  </label>
+                  <div class="field" style="justify-content:flex-end">
+                    <button type="button" id="btn-generate-invite" class="btn btn-primary">Generate &amp; Copy Invite</button>
+                  </div>
+                </div>
+                <div id="invite-output-wrap" class="hidden" style="margin-top:10px">
+                  <label class="field">
+                    <span>Share this invite code with your friend (contains sync credentials — trusted friends only)</span>
+                    <textarea id="invite-code-output" rows="3" readonly spellcheck="false"></textarea>
+                  </label>
+                  <div class="inline-actions-row" style="margin-top:6px">
+                    <button type="button" id="btn-copy-invite" class="btn btn-secondary btn-sm">Copy Again</button>
+                  </div>
+                </div>
+              </div>
+
               <form id="sync-form" class="settings-card">
                 <h2>Sync Provider Settings</h2>
                 <div class="form-grid">
@@ -403,6 +457,10 @@
                     <input type="text" id="sync-hostname" placeholder="e.g. Ashish-Laptop">
                   </label>
                 </div>
+                <label class="field">
+                  <span>Your Minecraft Username (for auto-whitelist &amp; Admin OP sync)</span>
+                  <input type="text" id="sync-mc-user" placeholder="e.g. Ashish369">
+                </label>
 
                 <div id="sync-fields-github" class="sync-provider-fields hidden">
                   <div class="form-grid">
@@ -1047,6 +1105,56 @@
         <button type="button" id="btn-confirm-delete" class="btn btn-danger">Delete Everything</button>
       </div>
     </div>
+  </dialog>
+
+  <!-- Join Friend's Server via One-Click Invite Code -->
+  <dialog id="modal-invite-join" class="modal" aria-labelledby="invite-join-title">
+    <form id="invite-join-form" method="dialog" class="modal-card">
+      <div class="modal-header">
+        <div>
+          <h2 id="invite-join-title">Join Friend's Server (1-Click Setup)</h2>
+          <p class="modal-subtitle">Paste your friend's invite code to automatically configure server version, Cloud Sync, and roles.</p>
+        </div>
+        <button type="button" class="icon-close" data-close-modal="modal-invite-join" aria-label="Close">&times;</button>
+      </div>
+      <div class="modal-body">
+        <label class="field">
+          <span>Invite Code (starts with <code>MHINV1-</code> or <code>MHINV1P-</code>)</span>
+          <textarea id="join-invite-code" rows="4" placeholder="Paste the invite code your friend sent you…" required spellcheck="false"></textarea>
+        </label>
+        <div class="form-grid">
+          <label class="field">
+            <span>Invite PIN (only if locked)</span>
+            <input type="password" id="join-invite-pin" placeholder="Leave blank if no PIN" autocomplete="off">
+          </label>
+          <div class="field" style="justify-content:flex-end">
+            <button type="button" id="btn-preview-invite" class="btn btn-secondary">Preview Invite</button>
+          </div>
+        </div>
+
+        <div id="invite-preview-box" class="update-status-line hidden"></div>
+
+        <div class="form-grid">
+          <label class="field">
+            <span>Your Host Name (shown to friends)</span>
+            <input type="text" id="join-host-name" placeholder="e.g. Rahul-Laptop">
+          </label>
+          <label class="field">
+            <span>Your Minecraft Username</span>
+            <input type="text" id="join-mc-user" placeholder="e.g. RahulMC">
+          </label>
+        </div>
+
+        <label class="eula-check">
+          <input type="checkbox" id="join-pull-now" checked>
+          <span>Automatically pull the latest world after setup finishes (safe — won't interrupt if your friend is playing).</span>
+        </label>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" data-close-modal="modal-invite-join">Cancel</button>
+        <button type="submit" id="btn-accept-invite" class="btn btn-primary">Join &amp; Auto-Setup</button>
+      </div>
+    </form>
   </dialog>
 
   <div id="toast-container" class="toast-container" aria-live="polite" aria-atomic="true"></div>

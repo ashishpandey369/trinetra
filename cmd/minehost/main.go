@@ -71,16 +71,43 @@ func main() {
 		notifier.Emit(level, title, message, serverID)
 	})
 
+	upnpMgr := network.NewUPnPManager()
+	playitMgr := network.NewPlayitManager(filepath.Join(paths.DataDir, "bin"))
+
 	syncMgr, err := worldsync.NewManager(paths.WorldSyncFile, paths.CacheDir, worldsync.ServerHooks{
 		Dir:         serverMgr.Dir,
 		Meta:        serverMgr.Meta,
 		IsRunning:   serverMgr.IsRunning,
 		OnlineCount: serverMgr.OnlineCount,
 		StopAndWait: serverMgr.StopAndWait,
+		JoinAddress: func(serverID string) string {
+			if st := playitMgr.Status(); st.PublicAddr != "" {
+				return st.PublicAddr
+			}
+			if v, err := serverMgr.Get(serverID); err == nil {
+				if v.JoinLAN != "" {
+					return v.JoinLAN
+				}
+				return v.JoinLocal
+			}
+			return ""
+		},
+		ApplyRole: func(serverID, username string, isAdmin bool) {
+			if username == "" {
+				return
+			}
+			_, _ = serverMgr.PlayerAction(serverID, "whitelist-add", username, "")
+			if isAdmin {
+				_, _ = serverMgr.PlayerAction(serverID, "op", username, "")
+			} else {
+				_, _ = serverMgr.PlayerAction(serverID, "deop", username, "")
+			}
+		},
 	}, notifier)
 	if err != nil {
 		log.Fatalf("Failed to load world sync config: %v", err)
 	}
+	syncMgr.StartHeartbeat()
 
 	autoMgr, err := autolaunch.NewManager(paths.AutoLaunchFile, autolaunch.ServerHooks{
 		IsRunning:  serverMgr.IsRunning,
@@ -108,9 +135,6 @@ func main() {
 		log.Fatalf("Failed to load auto-launch rules: %v", err)
 	}
 	autoMgr.Start()
-
-	upnpMgr := network.NewUPnPManager()
-	playitMgr := network.NewPlayitManager(filepath.Join(paths.DataDir, "bin"))
 
 	var httpSrv *http.Server
 	updateMgr := updater.NewManager(config.RepoOwner, config.RepoName, config.AppVersion, notifier, func() {
@@ -183,6 +207,7 @@ func main() {
 	stopTray()
 
 	fmt.Println("\nShutting down MineHost and saving running servers…")
+	syncMgr.StopHeartbeat()
 	autoMgr.Stop()
 	playitMgr.Stop()
 	serverMgr.ShutdownAll(30 * time.Second)

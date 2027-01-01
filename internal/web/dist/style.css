@@ -1357,6 +1357,77 @@ input:focus, select:focus, textarea:focus, button:focus-visible {
   text-decoration: none;
 }
 
+/* Online Friends & Team Roster */
+.roster-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.roster-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-input);
+}
+
+.roster-info {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.roster-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 13.5px;
+}
+
+.roster-sub {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.roster-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.presence-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.presence-dot.online { background: #34d399; box-shadow: 0 0 0 3px rgba(52, 211, 153, 0.2); }
+.presence-dot.offline { background: #6b7280; }
+
+.role-badge {
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 999px;
+  letter-spacing: 0.03em;
+  border: 1px solid transparent;
+}
+
+.role-owner { background: rgba(245, 158, 11, 0.18); color: #fcd34d; border-color: rgba(245, 158, 11, 0.4); }
+.role-admin { background: rgba(239, 68, 68, 0.18); color: #fca5a5; border-color: rgba(239, 68, 68, 0.4); }
+.role-cohost { background: rgba(59, 130, 246, 0.18); color: #93c5fd; border-color: rgba(59, 130, 246, 0.4); }
+.role-player { background: rgba(156, 163, 175, 0.16); color: #d1d5db; border-color: rgba(156, 163, 175, 0.35); }
+.role-revoked { background: rgba(127, 29, 29, 0.35); color: #f87171; border-color: rgba(239, 68, 68, 0.4); }
+.role-hosting { background: rgba(16, 185, 129, 0.2); color: #6ee7b7; border-color: rgba(16, 185, 129, 0.45); }
+
 .btn:disabled {
   opacity: 0.5;
   cursor: not-allowed;

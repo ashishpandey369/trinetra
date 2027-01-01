@@ -516,6 +516,7 @@
       const v = await api(`/api/servers/${encodeURIComponent(serverId)}/sync?remote=${checkRemote}`);
       $('sync-provider').value = v.provider || 'none';
       $('sync-hostname').value = v.hostName || '';
+      $('sync-mc-user').value = v.minecraftUsername || '';
       $('sync-gh-repo').value = v.githubRepo || '';
       $('sync-gh-token').value = '';
       $('sync-gh-token').placeholder = v.hasGithubToken ? 'Saved (leave blank to keep)' : 'GitHub token (repo scope)';
@@ -556,8 +557,133 @@
           line.textContent = `Active on this PC (${lk.hostName}) · Rev #${lk.revision} (${sizeMB} MB) · ${when}`;
         }
       }
+      renderSyncMembers(serverId, v);
     } catch (err) {
       toast(`Sync status failed: ${err.message}`, 'error');
+    }
+  }
+
+  function renderSyncMembers(serverId, view) {
+    const box = $('sync-members-list');
+    if (!box) return;
+    box.replaceChildren();
+    const members = view.members || [];
+    if (members.length === 0) {
+      const empty = document.createElement('p');
+      empty.className = 'player-empty';
+      empty.textContent = view.provider && view.provider !== 'none'
+        ? 'No friends registered yet — click "Refresh Roster" or generate an invite below.'
+        : 'Configure Cloud Sync and share an invite code to see friends here.';
+      box.appendChild(empty);
+      return;
+    }
+
+    const canManage = view.isOwner || view.localRole === 'admin';
+    for (const m of members) {
+      const row = document.createElement('div');
+      row.className = 'roster-row';
+
+      const info = document.createElement('div');
+      info.className = 'roster-info';
+
+      const top = document.createElement('div');
+      top.className = 'roster-title';
+
+      const dot = document.createElement('span');
+      dot.className = `presence-dot ${m.online ? 'online' : 'offline'}`;
+      top.appendChild(dot);
+
+      const name = document.createElement('strong');
+      name.textContent = m.hostName + (m.machineId === view.machineId ? ' (You)' : '');
+      top.appendChild(name);
+
+      const roleBadge = document.createElement('span');
+      roleBadge.className = `role-badge role-${m.role || 'cohost'}`;
+      roleBadge.textContent = (m.role || 'cohost').toUpperCase();
+      top.appendChild(roleBadge);
+
+      if (m.isHosting) {
+        const hostBadge = document.createElement('span');
+        hostBadge.className = 'role-badge role-hosting';
+        hostBadge.textContent = 'HOSTING';
+        top.appendChild(hostBadge);
+      }
+
+      info.appendChild(top);
+
+      const sub = document.createElement('div');
+      sub.className = 'roster-sub';
+      const parts = [];
+      parts.push(m.online ? 'Online' : 'Offline');
+      if (m.minecraftUsername) parts.push(`MC: ${m.minecraftUsername}`);
+      if (m.serverRunning) parts.push(`${m.playersOnline || 0} playing`);
+      if (m.lastSeenAt) parts.push(`Seen ${new Date(m.lastSeenAt).toLocaleTimeString()}`);
+      sub.textContent = parts.join(' · ');
+      info.appendChild(sub);
+
+      if (m.isHosting && m.joinAddress) {
+        const addrBtn = document.createElement('button');
+        addrBtn.type = 'button';
+        addrBtn.className = 'copy-chip';
+        addrBtn.style.marginTop = '4px';
+        addrBtn.textContent = `Join: ${m.joinAddress}`;
+        addrBtn.addEventListener('click', () => copyText(m.joinAddress, 'Join address copied!'));
+        info.appendChild(addrBtn);
+      }
+
+      row.appendChild(info);
+
+      if (canManage && m.role !== 'owner' && m.machineId !== view.machineId) {
+        const actions = document.createElement('div');
+        actions.className = 'roster-actions';
+        const changeRole = async (newRole, label) => {
+          try {
+            const updated = await api(`/api/servers/${encodeURIComponent(serverId)}/sync/members/${encodeURIComponent(m.machineId)}/role`, {
+              method: 'POST',
+              body: JSON.stringify({ role: newRole }),
+            });
+            toast(`${m.hostName} updated to ${label}`, 'success');
+            renderSyncMembers(serverId, updated);
+          } catch (err) {
+            toast(err.message, 'error');
+          }
+        };
+        if (m.role !== 'admin' && view.isOwner) {
+          const b = document.createElement('button');
+          b.type = 'button';
+          b.className = 'chip-btn';
+          b.textContent = 'Make Admin';
+          b.addEventListener('click', () => changeRole('admin', 'Admin'));
+          actions.appendChild(b);
+        }
+        if (m.role !== 'cohost') {
+          const b = document.createElement('button');
+          b.type = 'button';
+          b.className = 'chip-btn';
+          b.textContent = 'Co-Host';
+          b.addEventListener('click', () => changeRole('cohost', 'Co-Host'));
+          actions.appendChild(b);
+        }
+        if (m.role !== 'player') {
+          const b = document.createElement('button');
+          b.type = 'button';
+          b.className = 'chip-btn';
+          b.textContent = 'Player';
+          b.addEventListener('click', () => changeRole('player', 'Player'));
+          actions.appendChild(b);
+        }
+        if (m.role !== 'revoked' && view.isOwner) {
+          const b = document.createElement('button');
+          b.type = 'button';
+          b.className = 'btn btn-danger btn-sm';
+          b.textContent = 'Revoke';
+          b.addEventListener('click', () => changeRole('revoked', 'Revoked'));
+          actions.appendChild(b);
+        }
+        row.appendChild(actions);
+      }
+
+      box.appendChild(row);
     }
   }
 
@@ -1357,6 +1483,61 @@
   function bindEvents() {
     $('btn-new-server').addEventListener('click', openCreateModal);
     $('btn-empty-create').addEventListener('click', openCreateModal);
+    const openInviteModal = () => {
+      $('invite-preview-box').classList.add('hidden');
+      $('modal-invite-join').showModal();
+    };
+    $('btn-join-invite').addEventListener('click', openInviteModal);
+    $('btn-empty-invite').addEventListener('click', openInviteModal);
+    $('btn-preview-invite').addEventListener('click', async () => {
+      const box = $('invite-preview-box');
+      box.className = 'update-status-line';
+      box.classList.remove('hidden');
+      try {
+        const p = await api('/api/invites/preview', {
+          method: 'POST',
+          body: JSON.stringify({
+            code: $('join-invite-code').value.trim(),
+            pin: $('join-invite-pin').value,
+          }),
+        });
+        box.classList.add('available');
+        box.textContent = `${p.serverName} · ${p.serverType.toUpperCase()} ${p.mcVersion} · Role: ${(p.grantRole || 'cohost').toUpperCase()} · Sync: ${p.provider.toUpperCase()} · From: ${p.ownerHostName}`;
+        if (p.friendUsername && !$('join-mc-user').value.trim()) {
+          $('join-mc-user').value = p.friendUsername;
+        }
+      } catch (err) {
+        box.classList.add('error');
+        box.textContent = err.message;
+      }
+    });
+    $('invite-join-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      $('btn-accept-invite').disabled = true;
+      try {
+        const res = await api('/api/invites/accept', {
+          method: 'POST',
+          body: JSON.stringify({
+            code: $('join-invite-code').value.trim(),
+            pin: $('join-invite-pin').value,
+            hostName: $('join-host-name').value.trim(),
+            minecraftUsername: $('join-mc-user').value.trim(),
+            pullNow: $('join-pull-now').checked,
+          }),
+        });
+        $('modal-invite-join').close();
+        $('invite-join-form').reset();
+        $('join-pull-now').checked = true;
+        state.selectedId = res.server.id;
+        toast(`Joined "${res.server.name}" as ${(res.role || 'cohost').toUpperCase()}! Setting up automatically…`, 'success');
+        await refreshServers();
+        switchTab('sync');
+      } catch (err) {
+        toast(err.message, 'error');
+      } finally {
+        $('btn-accept-invite').disabled = false;
+      }
+    });
     $('btn-install-shortcut').addEventListener('click', installDesktopShortcut);
     $('btn-empty-shortcut').addEventListener('click', installDesktopShortcut);
 
@@ -1804,6 +1985,39 @@
       const srv = getSelectedServer();
       if (srv) loadSync(srv.id, true);
     });
+    $('btn-sync-heartbeat').addEventListener('click', async () => {
+      const srv = getSelectedServer();
+      if (!srv) return;
+      try {
+        await api(`/api/servers/${encodeURIComponent(srv.id)}/sync/heartbeat`, { method: 'POST' });
+        loadSync(srv.id, true);
+      } catch (err) {
+        toast(err.message, 'error');
+      }
+    });
+    $('btn-generate-invite').addEventListener('click', async () => {
+      const srv = getSelectedServer();
+      if (!srv) return;
+      try {
+        const res = await api(`/api/servers/${encodeURIComponent(srv.id)}/sync/invite`, {
+          method: 'POST',
+          body: JSON.stringify({
+            role: $('invite-role').value,
+            friendUsername: $('invite-mc-user').value.trim(),
+            pin: $('invite-pin').value,
+          }),
+        });
+        $('invite-code-output').value = res.code;
+        $('invite-output-wrap').classList.remove('hidden');
+        copyText(res.code, res.pinProtected ? 'PIN-protected invite copied! Share code + PIN separately.' : 'Friend invite copied! Paste in WhatsApp/Discord.');
+      } catch (err) {
+        toast(err.message, 'error');
+      }
+    });
+    $('btn-copy-invite').addEventListener('click', () => {
+      const code = $('invite-code-output').value;
+      if (code) copyText(code, 'Invite code copied!');
+    });
     $('sync-form').addEventListener('submit', async (e) => {
       e.preventDefault();
       const srv = getSelectedServer();
@@ -1814,6 +2028,7 @@
           body: JSON.stringify({
             provider: $('sync-provider').value,
             hostName: $('sync-hostname').value.trim(),
+            minecraftUsername: $('sync-mc-user').value.trim(),
             githubRepo: $('sync-gh-repo').value.trim(),
             githubToken: $('sync-gh-token').value.trim(),
             webdavUrl: $('sync-webdav-url').value.trim(),

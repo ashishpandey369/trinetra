@@ -138,8 +138,13 @@ func NewHandler(
 	h.mux.HandleFunc("POST /api/servers/{id}/sync/push", h.handleSyncPush)
 	h.mux.HandleFunc("POST /api/servers/{id}/sync/pull", h.handleSyncPull)
 	h.mux.HandleFunc("POST /api/servers/{id}/sync/test", h.handleSyncTest)
+	h.mux.HandleFunc("POST /api/servers/{id}/sync/invite", h.handleSyncInvite)
+	h.mux.HandleFunc("POST /api/servers/{id}/sync/heartbeat", h.handleSyncHeartbeat)
+	h.mux.HandleFunc("POST /api/servers/{id}/sync/members/{machineId}/role", h.handleSyncMemberRole)
 	h.mux.HandleFunc("GET /api/servers/{id}/sync/export", h.handleSyncExport)
 	h.mux.HandleFunc("POST /api/servers/{id}/sync/import", h.handleSyncImport)
+	h.mux.HandleFunc("POST /api/invites/preview", h.handleInvitePreview)
+	h.mux.HandleFunc("POST /api/invites/accept", h.handleInviteAccept)
 	h.mux.HandleFunc("GET /api/servers/{id}/logs/stream", h.handleLogsStream)
 
 	distSub, err := fs.Sub(staticFS, "dist")
@@ -868,6 +873,171 @@ func (h *Handler) handleSyncTest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok", "message": "Connection successful! Read & write verified."})
+}
+
+func (h *Handler) handleSyncInvite(w http.ResponseWriter, r *http.Request) {
+	if h.syncMgr == nil {
+		writeError(w, http.StatusServiceUnavailable, "world sync unavailable")
+		return
+	}
+	id := r.PathValue("id")
+	srv, err := h.serverMgr.Get(id)
+	if err != nil {
+		writeError(w, http.StatusNotFound, err.Error())
+		return
+	}
+	var req struct {
+		Role           worldsync.MemberRole `json:"role"`
+		FriendUsername string               `json:"friendUsername"`
+		PIN            string               `json:"pin"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&req)
+	props, _ := h.serverMgr.ReadProperties(id)
+	motd := props["motd"]
+	code, err := h.syncMgr.CreateInvite(id, req.Role, req.FriendUsername, req.PIN, srv.Port, srv.MemoryMB, motd, srv.OnlineMode)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"code":         code,
+		"pinProtected": strings.TrimSpace(req.PIN) != "",
+		"role":         req.Role,
+	})
+}
+
+func (h *Handler) handleSyncHeartbeat(w http.ResponseWriter, r *http.Request) {
+	if h.syncMgr == nil {
+		writeError(w, http.StatusServiceUnavailable, "world sync unavailable")
+		return
+	}
+	id := r.PathValue("id")
+	_ = h.syncMgr.Heartbeat(r.Context(), id)
+	writeJSON(w, http.StatusOK, h.syncMgr.GetView(r.Context(), id, true))
+}
+
+func (h *Handler) handleSyncMemberRole(w http.ResponseWriter, r *http.Request) {
+	if h.syncMgr == nil {
+		writeError(w, http.StatusServiceUnavailable, "world sync unavailable")
+		return
+	}
+	var req struct {
+		Role worldsync.MemberRole `json:"role"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON body")
+		return
+	}
+	view, err := h.syncMgr.SetMemberRole(r.Context(), r.PathValue("id"), r.PathValue("machineId"), req.Role)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, view)
+}
+
+func (h *Handler) handleInvitePreview(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Code string `json:"code"`
+		PIN  string `json:"pin"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON body")
+		return
+	}
+	pinProt := worldsync.IsPINProtected(req.Code)
+	inv, err := worldsync.DecodeInvite(req.Code, req.PIN)
+	if err != nil {
+		status := http.StatusBadRequest
+		if err == worldsync.ErrInviteNeedsPIN || err == worldsync.ErrInviteInvalidPIN {
+			status = http.StatusUnauthorized
+		}
+		writeJSON(w, status, map[string]any{
+			"error":        err.Error(),
+			"pinProtected": pinProt,
+		})
+		return
+	}
+	writeJSON(w, http.StatusOK, inv.Preview(pinProt))
+}
+
+func (h *Handler) handleInviteAccept(w http.ResponseWriter, r *http.Request) {
+	if h.syncMgr == nil {
+		writeError(w, http.StatusServiceUnavailable, "world sync unavailable")
+		return
+	}
+	var req struct {
+		Code              string `json:"code"`
+		PIN               string `json:"pin"`
+		HostName          string `json:"hostName"`
+		MinecraftUsername string `json:"minecraftUsername"`
+		PullNow           bool   `json:"pullNow"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON body")
+		return
+	}
+	inv, err := worldsync.DecodeInvite(req.Code, req.PIN)
+	if err != nil {
+		status := http.StatusBadRequest
+		if err == worldsync.ErrInviteNeedsPIN || err == worldsync.ErrInviteInvalidPIN {
+			status = http.StatusUnauthorized
+		}
+		writeError(w, status, err.Error())
+		return
+	}
+	onlineMode := inv.OnlineMode
+	port := inv.Port
+	if port < 1024 || port > 65535 {
+		port = 25565
+	}
+	mem := inv.MemoryMB
+	if mem < 1024 {
+		mem = 2048
+	}
+	created, err := h.serverMgr.Create(server.CreateRequest{
+		Name:         inv.ServerName,
+		Type:         catalog.ServerType(inv.ServerType),
+		MCVersion:    inv.MCVersion,
+		MemoryMB:     mem,
+		Port:         port,
+		EULAAccepted: true,
+		OnlineMode:   &onlineMode,
+		MOTD:         inv.MOTD,
+	})
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if _, err := h.syncMgr.ApplyInviteToServer(r.Context(), created.ID, inv, req.HostName, req.MinecraftUsername); err != nil {
+		writeError(w, http.StatusInternalServerError, "server created, but cloud sync setup failed: "+err.Error())
+		return
+	}
+	if req.PullNow {
+		go func(srvID string) {
+			// Wait briefly for server.jar install to finish before pulling world zip.
+			for i := 0; i < 60; i++ {
+				time.Sleep(2 * time.Second)
+				s, sErr := h.serverMgr.Get(srvID)
+				if sErr != nil {
+					return
+				}
+				if s.Status != server.StatusInstalling {
+					break
+				}
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+			defer cancel()
+			_, _, _ = h.syncMgr.PullAndClaim(ctx, srvID, false)
+		}(created.ID)
+	}
+	if h.notifier != nil {
+		h.notifier.Emit("success", "Joined Shared Server", fmt.Sprintf("%s configured automatically from %s's invite!", created.Name, inv.OwnerHostName), created.ID)
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"server": created,
+		"role":   inv.GrantRole,
+	})
 }
 
 func (h *Handler) handleSyncExport(w http.ResponseWriter, r *http.Request) {
