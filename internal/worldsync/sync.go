@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -36,6 +37,9 @@ type Config struct {
 	GitHubRepo         string       `json:"githubRepo,omitempty"`
 	GitHubToken        string       `json:"githubToken,omitempty"`
 	HostName           string       `json:"hostName,omitempty"`
+	MinecraftUsername  string       `json:"minecraftUsername,omitempty"`
+	OwnerMachineID     string       `json:"ownerMachineId,omitempty"`
+	LocalRole          MemberRole   `json:"localRole,omitempty"`
 	IncludeAddons      bool         `json:"includeAddons"`
 	AutoPullOnAppOpen  bool         `json:"autoPullOnAppOpen"`
 	AutoPushOnAppClose bool         `json:"autoPushOnAppClose"`
@@ -48,13 +52,15 @@ type Config struct {
 // View hides secrets when returning sync config to the UI and includes remote lock metadata.
 type View struct {
 	Config
-	HasWebDAVPass  bool      `json:"hasWebdavPass"`
-	HasGitHubToken bool      `json:"hasGithubToken"`
-	MachineID      string    `json:"machineId"`
-	RemoteLock     *LockInfo `json:"remoteLock,omitempty"`
-	RemoteError    string    `json:"remoteError,omitempty"`
-	Busy           bool      `json:"busy"`
-	Phase          string    `json:"phase,omitempty"`
+	HasWebDAVPass  bool         `json:"hasWebdavPass"`
+	HasGitHubToken bool         `json:"hasGithubToken"`
+	MachineID      string       `json:"machineId"`
+	IsOwner        bool         `json:"isOwner"`
+	Members        []MemberInfo `json:"members,omitempty"`
+	RemoteLock     *LockInfo    `json:"remoteLock,omitempty"`
+	RemoteError    string       `json:"remoteError,omitempty"`
+	Busy           bool         `json:"busy"`
+	Phase          string       `json:"phase,omitempty"`
 }
 
 // ServerHooks connects worldsync to the server manager without import cycles.
@@ -64,6 +70,8 @@ type ServerHooks struct {
 	IsRunning   func(serverID string) bool
 	OnlineCount func(serverID string) int
 	StopAndWait func(serverID string, timeout time.Duration) error
+	JoinAddress func(serverID string) string
+	ApplyRole   func(serverID, username string, isAdmin bool)
 }
 
 type storeData struct {
@@ -81,6 +89,7 @@ type Manager struct {
 	mu     sync.Mutex
 	store  storeData
 	busy   map[string]string
+	stopCh chan struct{}
 }
 
 // NewManager creates a world sync manager backed by stateFile.
@@ -167,11 +176,21 @@ func (m *Manager) GetView(ctx context.Context, serverID string, checkRemote bool
 	machineID := m.store.MachineID
 	m.mu.Unlock()
 
+	if cfg.LocalRole == "" {
+		if cfg.OwnerMachineID == "" || cfg.OwnerMachineID == machineID {
+			cfg.LocalRole = RoleOwner
+		} else {
+			cfg.LocalRole = RoleCoHost
+		}
+	}
+	isOwner := cfg.OwnerMachineID == "" || cfg.OwnerMachineID == machineID
+
 	v := View{
 		Config:         cfg,
 		HasWebDAVPass:  cfg.WebDAVPass != "",
 		HasGitHubToken: cfg.GitHubToken != "",
 		MachineID:      machineID,
+		IsOwner:        isOwner,
 		Busy:           phase != "",
 		Phase:          phase,
 	}
@@ -187,12 +206,78 @@ func (m *Manager) GetView(ctx context.Context, serverID string, checkRemote bool
 			lock, rErr := prov.ReadLock(ctx)
 			if rErr != nil {
 				v.RemoteError = rErr.Error()
-			} else {
+			} else if lock != nil {
 				v.RemoteLock = lock
+				if lock.OwnerMachineID != "" {
+					v.OwnerMachineID = lock.OwnerMachineID
+					v.IsOwner = lock.OwnerMachineID == machineID
+				}
+				if mem, ok := lock.Members[machineID]; ok && mem.Role != "" {
+					v.LocalRole = mem.Role
+					m.mu.Lock()
+					if c, exists := m.store.Servers[serverID]; exists && c.LocalRole != mem.Role {
+						c.LocalRole = mem.Role
+						m.store.Servers[serverID] = c
+						_ = m.saveLocked()
+					}
+					m.mu.Unlock()
+				}
+				v.Members = buildMemberList(lock)
 			}
 		}
 	}
 	return v
+}
+
+func buildMemberList(lock *LockInfo) []MemberInfo {
+	if lock == nil || len(lock.Members) == 0 {
+		return nil
+	}
+	now := time.Now()
+	list := make([]MemberInfo, 0, len(lock.Members))
+	for _, mem := range lock.Members {
+		if t, err := time.Parse(time.RFC3339, mem.LastSeenAt); err == nil {
+			mem.Online = now.Sub(t) <= 2*time.Minute
+		}
+		mem.IsHosting = lock.Status == "active" && lock.MachineID == mem.MachineID
+		if mem.Role == "" {
+			if lock.OwnerMachineID != "" && mem.MachineID == lock.OwnerMachineID {
+				mem.Role = RoleOwner
+			} else {
+				mem.Role = RoleCoHost
+			}
+		}
+		list = append(list, mem)
+	}
+	roleRank := func(r MemberRole) int {
+		switch r {
+		case RoleOwner:
+			return 0
+		case RoleAdmin:
+			return 1
+		case RoleCoHost:
+			return 2
+		case RolePlayer:
+			return 3
+		case RoleRevoked:
+			return 4
+		default:
+			return 5
+		}
+	}
+	sort.Slice(list, func(i, j int) bool {
+		if list[i].IsHosting != list[j].IsHosting {
+			return list[i].IsHosting
+		}
+		if list[i].Online != list[j].Online {
+			return list[i].Online
+		}
+		if roleRank(list[i].Role) != roleRank(list[j].Role) {
+			return roleRank(list[i].Role) < roleRank(list[j].Role)
+		}
+		return strings.ToLower(list[i].HostName) < strings.ToLower(list[j].HostName)
+	})
+	return list
 }
 
 // SaveConfig updates sync configuration while preserving existing secrets if blanked in the form.
@@ -217,6 +302,15 @@ func (m *Manager) SaveConfig(serverID string, incoming Config) (View, error) {
 	}
 	if incoming.LastSyncAt == "" {
 		incoming.LastSyncAt = existing.LastSyncAt
+	}
+	if incoming.OwnerMachineID == "" {
+		incoming.OwnerMachineID = existing.OwnerMachineID
+	}
+	if incoming.LocalRole == "" {
+		incoming.LocalRole = existing.LocalRole
+	}
+	if incoming.MinecraftUsername == "" && existing.MinecraftUsername != "" {
+		incoming.MinecraftUsername = existing.MinecraftUsername
 	}
 	m.store.Servers[serverID] = incoming
 	if err := m.saveLocked(); err != nil {
@@ -275,10 +369,54 @@ func (m *Manager) ReleaseAndPush(ctx context.Context, serverID string, reason st
 		return LockInfo{}, fmt.Errorf("zip world: %w", err)
 	}
 
-	// Determine next revision from remote lock if higher than local.
+	// Check remote lock for revocation / role and preserve member roster.
 	nextRev := cfg.LocalRevision + 1
-	if remote, rErr := prov.ReadLock(ctx); rErr == nil && remote != nil && remote.Revision >= nextRev {
-		nextRev = remote.Revision + 1
+	var members map[string]MemberInfo
+	ownerID := cfg.OwnerMachineID
+	if ownerID == "" {
+		ownerID = machineID
+	}
+	myRole := cfg.LocalRole
+	if myRole == "" {
+		myRole = RoleOwner
+	}
+	if remote, rErr := prov.ReadLock(ctx); rErr == nil && remote != nil {
+		if remote.Revision >= nextRev {
+			nextRev = remote.Revision + 1
+		}
+		if remote.OwnerMachineID != "" {
+			ownerID = remote.OwnerMachineID
+		}
+		members = remote.Members
+		if mem, exists := members[machineID]; exists && mem.Role != "" {
+			myRole = mem.Role
+		}
+	}
+	if myRole == RoleRevoked {
+		err := fmt.Errorf("your access to this shared server was revoked by the owner")
+		m.setErr(serverID, err)
+		return LockInfo{}, err
+	}
+	if myRole == RolePlayer && ownerID != machineID {
+		err := fmt.Errorf("your role is Player — ask the owner to promote you to Co-Host or Admin to push the world")
+		m.setErr(serverID, err)
+		return LockInfo{}, err
+	}
+	if members == nil {
+		members = make(map[string]MemberInfo)
+	}
+	if ownerID == machineID {
+		myRole = RoleOwner
+	}
+	nowStr := time.Now().Format(time.RFC3339)
+	members[machineID] = MemberInfo{
+		MachineID:         machineID,
+		HostName:          cfg.HostName,
+		MinecraftUsername: cfg.MinecraftUsername,
+		Role:              myRole,
+		LastSeenAt:        nowStr,
+		ServerRunning:     false,
+		PlayersOnline:     0,
 	}
 
 	m.setPhase(serverID, fmt.Sprintf("Uploading world-bundle.zip (%.1f MB)…", float64(sizeBytes)/(1024*1024)))
@@ -289,15 +427,17 @@ func (m *Manager) ReleaseAndPush(ctx context.Context, serverID string, reason st
 	}
 
 	lock := LockInfo{
-		ServerName: srvName,
-		ServerType: srvType,
-		MCVersion:  mcVer,
-		HostName:   cfg.HostName,
-		MachineID:  machineID,
-		Status:     "released",
-		Revision:   nextRev,
-		SizeBytes:  sizeBytes,
-		UpdatedAt:  time.Now().Format(time.RFC3339),
+		ServerName:     srvName,
+		ServerType:     srvType,
+		MCVersion:      mcVer,
+		HostName:       cfg.HostName,
+		MachineID:      machineID,
+		OwnerMachineID: ownerID,
+		Status:         "released",
+		Revision:       nextRev,
+		SizeBytes:      sizeBytes,
+		UpdatedAt:      nowStr,
+		Members:        members,
 	}
 	if err := prov.WriteLock(ctx, lock); err != nil {
 		m.setErr(serverID, err)
@@ -308,6 +448,8 @@ func (m *Manager) ReleaseAndPush(ctx context.Context, serverID string, reason st
 	m.mu.Lock()
 	c := m.store.Servers[serverID]
 	c.LocalRevision = nextRev
+	c.OwnerMachineID = ownerID
+	c.LocalRole = myRole
 	c.LastSyncAt = lock.UpdatedAt
 	c.LastError = ""
 	m.store.Servers[serverID] = c
@@ -361,6 +503,25 @@ func (m *Manager) PullAndClaim(ctx context.Context, serverID string, force bool)
 		return false, nil, nil // Nothing pushed yet.
 	}
 
+	// Enforce revocation / player-only role before pulling/claiming host lock.
+	myRole := cfg.LocalRole
+	if mem, exists := remote.Members[machineID]; exists && mem.Role != "" {
+		myRole = mem.Role
+	}
+	if remote.OwnerMachineID != "" && remote.OwnerMachineID == machineID {
+		myRole = RoleOwner
+	}
+	if myRole == RoleRevoked {
+		err := fmt.Errorf("your access to this shared server was revoked by the owner")
+		m.setErr(serverID, err)
+		return false, remote, err
+	}
+	if myRole == RolePlayer && remote.OwnerMachineID != "" && remote.OwnerMachineID != machineID {
+		err := fmt.Errorf("your role is Player — ask the owner to promote you to Co-Host or Admin to host the world")
+		m.setErr(serverID, err)
+		return false, remote, err
+	}
+
 	if remote.Status == "active" && remote.MachineID != machineID && !force {
 		return false, remote, fmt.Errorf("world is currently hosted by %s (Rev #%d). Wait for them to close/release, or force take over", remote.HostName, remote.Revision)
 	}
@@ -391,20 +552,59 @@ func (m *Manager) PullAndClaim(ctx context.Context, serverID string, force bool)
 		pulled = true
 	}
 
-	// Claim active host lock.
+	// Claim active host lock while preserving roster metadata.
+	nowStr := time.Now().Format(time.RFC3339)
 	claimed := *remote
 	claimed.HostName = cfg.HostName
 	claimed.MachineID = machineID
 	claimed.Status = "active"
-	claimed.UpdatedAt = time.Now().Format(time.RFC3339)
+	claimed.UpdatedAt = nowStr
+	if claimed.OwnerMachineID == "" {
+		if cfg.OwnerMachineID != "" {
+			claimed.OwnerMachineID = cfg.OwnerMachineID
+		} else {
+			claimed.OwnerMachineID = machineID
+		}
+	}
+	if claimed.Members == nil {
+		claimed.Members = make(map[string]MemberInfo)
+	}
+	if myRole == "" {
+		if claimed.OwnerMachineID == machineID {
+			myRole = RoleOwner
+		} else {
+			myRole = RoleCoHost
+		}
+	}
+	joinAddr := ""
+	if m.hooks.JoinAddress != nil {
+		joinAddr = m.hooks.JoinAddress(serverID)
+	}
+	claimed.JoinAddress = joinAddr
+	claimed.Members[machineID] = MemberInfo{
+		MachineID:         machineID,
+		HostName:          cfg.HostName,
+		MinecraftUsername: cfg.MinecraftUsername,
+		Role:              myRole,
+		LastSeenAt:        nowStr,
+		ServerRunning:     m.hooks.IsRunning(serverID),
+		JoinAddress:       joinAddr,
+	}
 	if err := prov.WriteLock(ctx, claimed); err != nil {
 		m.setErr(serverID, err)
 		return pulled, &claimed, err
 	}
 
+	// Ensure local whitelist/OP matches the synced role when this machine hosts.
+	if cfg.MinecraftUsername != "" && m.hooks.ApplyRole != nil {
+		m.hooks.ApplyRole(serverID, cfg.MinecraftUsername, myRole == RoleAdmin || myRole == RoleOwner)
+	}
+
 	m.mu.Lock()
 	c := m.store.Servers[serverID]
 	c.LocalRevision = claimed.Revision
+	c.OwnerMachineID = claimed.OwnerMachineID
+	c.LocalRole = myRole
 	c.LastSyncAt = claimed.UpdatedAt
 	c.LastError = ""
 	m.store.Servers[serverID] = c
@@ -475,6 +675,332 @@ func (m *Manager) TestConnection(ctx context.Context, serverID string, override 
 		return err
 	}
 	return prov.Test(ctx)
+}
+
+// CreateInvite builds a one-click invite code bundling server specs and cloud sync credentials.
+func (m *Manager) CreateInvite(serverID string, role MemberRole, friendUsername, pin string, port, memoryMB int, motd string, onlineMode bool) (string, error) {
+	if role != RoleAdmin && role != RoleCoHost && role != RolePlayer {
+		role = RoleCoHost
+	}
+	m.mu.Lock()
+	cfg, ok := m.store.Servers[serverID]
+	if !ok || cfg.Provider == ProviderNone || cfg.Provider == "" {
+		m.mu.Unlock()
+		return "", fmt.Errorf("configure Cloud Sync (e.g. Koofr) before generating a friend invite")
+	}
+	machineID := m.store.MachineID
+	if cfg.OwnerMachineID == "" {
+		cfg.OwnerMachineID = machineID
+		cfg.LocalRole = RoleOwner
+		m.store.Servers[serverID] = cfg
+		_ = m.saveLocked()
+	}
+	m.mu.Unlock()
+
+	srvName, srvType, mcVer, exists := m.hooks.Meta(serverID)
+	if !exists {
+		return "", fmt.Errorf("server %q not found", serverID)
+	}
+	friendUsername = strings.TrimSpace(friendUsername)
+	if friendUsername != "" && m.hooks.ApplyRole != nil {
+		m.hooks.ApplyRole(serverID, friendUsername, role == RoleAdmin)
+	}
+
+	payload := InvitePayload{
+		Version:            1,
+		ServerName:         srvName,
+		ServerType:         srvType,
+		MCVersion:          mcVer,
+		Port:               port,
+		MemoryMB:           memoryMB,
+		MOTD:               motd,
+		OnlineMode:         onlineMode,
+		Provider:           cfg.Provider,
+		FolderPath:         cfg.FolderPath,
+		WebDAVURL:          cfg.WebDAVURL,
+		WebDAVUser:         cfg.WebDAVUser,
+		WebDAVPass:         cfg.WebDAVPass,
+		GitHubRepo:         cfg.GitHubRepo,
+		GitHubToken:        cfg.GitHubToken,
+		IncludeAddons:      cfg.IncludeAddons,
+		AutoPullOnAppOpen:  cfg.AutoPullOnAppOpen,
+		AutoPushOnAppClose: cfg.AutoPushOnAppClose,
+		StopOnlyIfEmpty:    cfg.StopOnlyIfEmpty,
+		OwnerMachineID:     cfg.OwnerMachineID,
+		OwnerHostName:      cfg.HostName,
+		GrantRole:          role,
+		FriendUsername:     friendUsername,
+		CreatedAt:          time.Now().Format(time.RFC3339),
+	}
+	return EncodeInvite(payload, pin)
+}
+
+// ApplyInviteToServer configures cloud sync on a friend's newly created server from an invite payload
+// and registers their machine in the shared active-host.json roster.
+func (m *Manager) ApplyInviteToServer(ctx context.Context, serverID string, inv InvitePayload, friendHostName, friendMCUsername string) (View, error) {
+	if strings.TrimSpace(friendHostName) == "" {
+		friendHostName = defaultHostName()
+	}
+	if strings.TrimSpace(friendMCUsername) == "" {
+		friendMCUsername = strings.TrimSpace(inv.FriendUsername)
+	}
+	role := inv.GrantRole
+	if role == "" {
+		role = RoleCoHost
+	}
+	cfg := Config{
+		ServerID:           serverID,
+		Provider:           inv.Provider,
+		FolderPath:         inv.FolderPath,
+		WebDAVURL:          inv.WebDAVURL,
+		WebDAVUser:         inv.WebDAVUser,
+		WebDAVPass:         inv.WebDAVPass,
+		GitHubRepo:         inv.GitHubRepo,
+		GitHubToken:        inv.GitHubToken,
+		HostName:           strings.TrimSpace(friendHostName),
+		MinecraftUsername:  strings.TrimSpace(friendMCUsername),
+		OwnerMachineID:     inv.OwnerMachineID,
+		LocalRole:          role,
+		IncludeAddons:      inv.IncludeAddons,
+		AutoPullOnAppOpen:  inv.AutoPullOnAppOpen,
+		AutoPushOnAppClose: inv.AutoPushOnAppClose,
+		StopOnlyIfEmpty:    inv.StopOnlyIfEmpty,
+	}
+	m.mu.Lock()
+	m.store.Servers[serverID] = cfg
+	err := m.saveLocked()
+	m.mu.Unlock()
+	if err != nil {
+		return View{}, err
+	}
+	if cfg.MinecraftUsername != "" && m.hooks.ApplyRole != nil {
+		m.hooks.ApplyRole(serverID, cfg.MinecraftUsername, role == RoleAdmin)
+	}
+	// Best-effort registration in remote roster right away.
+	_ = m.Heartbeat(ctx, serverID)
+	return m.GetView(ctx, serverID, true), nil
+}
+
+// Heartbeat publishes this machine's online status, active server info, and join address
+// to the shared active-host.json roster, and applies any role update made by the owner.
+func (m *Manager) Heartbeat(ctx context.Context, serverID string) error {
+	m.mu.Lock()
+	cfg, ok := m.store.Servers[serverID]
+	if !ok || cfg.Provider == ProviderNone || cfg.Provider == "" || m.busy[serverID] != "" {
+		m.mu.Unlock()
+		return nil
+	}
+	machineID := m.store.MachineID
+	m.mu.Unlock()
+
+	srvName, srvType, mcVer, exists := m.hooks.Meta(serverID)
+	if !exists {
+		return nil
+	}
+	prov, err := buildProvider(cfg)
+	if err != nil {
+		return err
+	}
+
+	lock, err := prov.ReadLock(ctx)
+	if err != nil {
+		return err
+	}
+	nowStr := time.Now().Format(time.RFC3339)
+	if lock == nil {
+		ownerID := cfg.OwnerMachineID
+		if ownerID == "" {
+			ownerID = machineID
+		}
+		lock = &LockInfo{
+			ServerName:     srvName,
+			ServerType:     srvType,
+			MCVersion:      mcVer,
+			HostName:       cfg.HostName,
+			MachineID:      machineID,
+			OwnerMachineID: ownerID,
+			Status:         "released",
+			UpdatedAt:      nowStr,
+			Members:        make(map[string]MemberInfo),
+		}
+	}
+	if lock.Members == nil {
+		lock.Members = make(map[string]MemberInfo)
+	}
+	if lock.OwnerMachineID == "" && cfg.OwnerMachineID != "" {
+		lock.OwnerMachineID = cfg.OwnerMachineID
+	}
+
+	myRole := cfg.LocalRole
+	if lock.OwnerMachineID == machineID {
+		myRole = RoleOwner
+	} else if prev, found := lock.Members[machineID]; found && prev.Role != "" {
+		myRole = prev.Role
+	} else if myRole == "" {
+		myRole = RoleCoHost
+	}
+
+	running := m.hooks.IsRunning(serverID)
+	online := 0
+	if m.hooks.OnlineCount != nil && running {
+		online = m.hooks.OnlineCount(serverID)
+	}
+	joinAddr := ""
+	if m.hooks.JoinAddress != nil && running {
+		joinAddr = m.hooks.JoinAddress(serverID)
+	}
+
+	lock.Members[machineID] = MemberInfo{
+		MachineID:         machineID,
+		HostName:          cfg.HostName,
+		MinecraftUsername: cfg.MinecraftUsername,
+		Role:              myRole,
+		LastSeenAt:        nowStr,
+		ServerRunning:     running,
+		JoinAddress:       joinAddr,
+		PlayersOnline:     online,
+	}
+	if running && (lock.MachineID == machineID || lock.Status != "active") {
+		lock.Status = "active"
+		lock.MachineID = machineID
+		lock.HostName = cfg.HostName
+		lock.JoinAddress = joinAddr
+		lock.UpdatedAt = nowStr
+	}
+
+	if err := prov.WriteLock(ctx, *lock); err != nil {
+		return err
+	}
+
+	// Sync local role & auto-apply OP/whitelist if owner changed this friend's role.
+	if myRole != cfg.LocalRole {
+		m.mu.Lock()
+		c := m.store.Servers[serverID]
+		c.LocalRole = myRole
+		if lock.OwnerMachineID != "" {
+			c.OwnerMachineID = lock.OwnerMachineID
+		}
+		m.store.Servers[serverID] = c
+		_ = m.saveLocked()
+		m.mu.Unlock()
+		if cfg.MinecraftUsername != "" && m.hooks.ApplyRole != nil && myRole != RoleRevoked {
+			m.hooks.ApplyRole(serverID, cfg.MinecraftUsername, myRole == RoleAdmin || myRole == RoleOwner)
+		}
+	}
+	return nil
+}
+
+// SetMemberRole lets the server owner (or an admin for non-admin members) change a friend's role.
+func (m *Manager) SetMemberRole(ctx context.Context, serverID, targetMachineID string, newRole MemberRole) (View, error) {
+	switch newRole {
+	case RoleAdmin, RoleCoHost, RolePlayer, RoleRevoked:
+	default:
+		return View{}, fmt.Errorf("invalid role %q", newRole)
+	}
+
+	m.mu.Lock()
+	cfg, ok := m.store.Servers[serverID]
+	machineID := m.store.MachineID
+	m.mu.Unlock()
+	if !ok || cfg.Provider == ProviderNone || cfg.Provider == "" {
+		return View{}, fmt.Errorf("cloud sync is not configured")
+	}
+	prov, err := buildProvider(cfg)
+	if err != nil {
+		return View{}, err
+	}
+	lock, err := prov.ReadLock(ctx)
+	if err != nil {
+		return View{}, err
+	}
+	if lock == nil || lock.Members == nil {
+		return View{}, fmt.Errorf("no synced members found yet")
+	}
+	ownerID := lock.OwnerMachineID
+	if ownerID == "" {
+		ownerID = cfg.OwnerMachineID
+	}
+	if ownerID == "" {
+		ownerID = machineID
+	}
+	callerRole := cfg.LocalRole
+	if machineID == ownerID {
+		callerRole = RoleOwner
+	} else if me, exists := lock.Members[machineID]; exists && me.Role != "" {
+		callerRole = me.Role
+	}
+	if callerRole != RoleOwner && callerRole != RoleAdmin {
+		return View{}, fmt.Errorf("only the server owner or an admin can change member roles")
+	}
+	if targetMachineID == ownerID {
+		return View{}, fmt.Errorf("cannot change the server owner's role")
+	}
+	target, found := lock.Members[targetMachineID]
+	if !found {
+		return View{}, fmt.Errorf("member not found in roster")
+	}
+	if callerRole == RoleAdmin && (target.Role == RoleAdmin || newRole == RoleAdmin || newRole == RoleRevoked) {
+		return View{}, fmt.Errorf("only the server owner can promote/demote or revoke admins")
+	}
+
+	target.Role = newRole
+	lock.Members[targetMachineID] = target
+	lock.UpdatedAt = time.Now().Format(time.RFC3339)
+	if err := prov.WriteLock(ctx, *lock); err != nil {
+		return View{}, err
+	}
+	if target.MinecraftUsername != "" && m.hooks.ApplyRole != nil && newRole != RoleRevoked {
+		m.hooks.ApplyRole(serverID, target.MinecraftUsername, newRole == RoleAdmin)
+	}
+	m.emit("info", "Member Role Updated", fmt.Sprintf("%s is now %s.", target.HostName, strings.ToUpper(string(newRole))), serverID)
+	return m.GetView(ctx, serverID, true), nil
+}
+
+// StartHeartbeat periodically posts online presence for synced servers.
+func (m *Manager) StartHeartbeat() {
+	m.mu.Lock()
+	if m.stopCh != nil {
+		m.mu.Unlock()
+		return
+	}
+	m.stopCh = make(chan struct{})
+	stopCh := m.stopCh
+	m.mu.Unlock()
+
+	go func() {
+		ticker := time.NewTicker(45 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stopCh:
+				return
+			case <-ticker.C:
+				m.mu.Lock()
+				ids := make([]string, 0, len(m.store.Servers))
+				for id, cfg := range m.store.Servers {
+					if cfg.Provider != ProviderNone && cfg.Provider != "" {
+						ids = append(ids, id)
+					}
+				}
+				m.mu.Unlock()
+				for _, id := range ids {
+					ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+					_ = m.Heartbeat(ctx, id)
+					cancel()
+				}
+			}
+		}
+	}()
+}
+
+// StopHeartbeat stops the background presence ticker.
+func (m *Manager) StopHeartbeat() {
+	m.mu.Lock()
+	if m.stopCh != nil {
+		close(m.stopCh)
+		m.stopCh = nil
+	}
+	m.mu.Unlock()
 }
 
 func (m *Manager) setPhase(serverID, phase string) {

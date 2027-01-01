@@ -133,3 +133,117 @@ func TestTwoHostHandOffCycle(t *testing.T) {
 		t.Fatalf("ashish didn't receive farm: %q", string(aData))
 	}
 }
+
+func TestInviteAndTeamRoles(t *testing.T) {
+	shared := t.TempDir()
+	dirOwner := t.TempDir()
+	dirFriend := t.TempDir()
+
+	var appliedAdmin []string
+	makeMgr := func(dir, name string) *Manager {
+		t.Helper()
+		m, err := NewManager(filepath.Join(t.TempDir(), "ws.json"), t.TempDir(), ServerHooks{
+			Dir:         func(string) string { return dir },
+			Meta:        func(string) (string, string, string, bool) { return "SMP", "paper", "1.21.4", true },
+			IsRunning:   func(string) bool { return false },
+			StopAndWait: func(string, time.Duration) error { return nil },
+			JoinAddress: func(string) string { return "smp.joinmc.link" },
+			ApplyRole: func(_ string, user string, isAdmin bool) {
+				if isAdmin {
+					appliedAdmin = append(appliedAdmin, user)
+				}
+			},
+		}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return m
+	}
+
+	owner := makeMgr(dirOwner, "Owner-PC")
+	friend := makeMgr(dirFriend, "Friend-PC")
+
+	_, err := owner.SaveConfig("smp", Config{
+		Provider:          ProviderFolder,
+		FolderPath:        shared,
+		HostName:          "Owner-PC",
+		MinecraftUsername: "Ashish",
+		IncludeAddons:     true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Plain invite roundtrip
+	code, err := owner.CreateInvite("smp", RoleCoHost, "Rahul", "", 25565, 4096, "Our SMP", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inv, err := DecodeInvite(code, "")
+	if err != nil {
+		t.Fatalf("decode plain invite failed: %v", err)
+	}
+	if inv.ServerName != "SMP" || inv.GrantRole != RoleCoHost || inv.FolderPath != shared {
+		t.Fatalf("unexpected invite payload: %+v", inv)
+	}
+
+	// PIN-protected invite roundtrip
+	pinCode, err := owner.CreateInvite("smp", RoleAdmin, "Priya", "4321", 25565, 4096, "Our SMP", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := DecodeInvite(pinCode, ""); err != ErrInviteNeedsPIN {
+		t.Fatalf("expected ErrInviteNeedsPIN, got %v", err)
+	}
+	if _, err := DecodeInvite(pinCode, "0000"); err != ErrInviteInvalidPIN {
+		t.Fatalf("expected ErrInviteInvalidPIN, got %v", err)
+	}
+	invPin, err := DecodeInvite(pinCode, "4321")
+	if err != nil || invPin.GrantRole != RoleAdmin {
+		t.Fatalf("PIN invite decode failed: %+v err=%v", invPin, err)
+	}
+
+	// Friend accepts invite and registers in roster
+	ctx := context.Background()
+	if err := owner.Heartbeat(ctx, "smp"); err != nil {
+		t.Fatal(err)
+	}
+	view, err := friend.ApplyInviteToServer(ctx, "friend-smp", inv, "Friend-PC", "Rahul")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(view.Members) < 2 {
+		t.Fatalf("expected at least 2 members in roster, got %+v", view.Members)
+	}
+
+	// Owner promotes Friend to Admin
+	ownerView, err := owner.SetMemberRole(ctx, "smp", friend.store.MachineID, RoleAdmin)
+	if err != nil {
+		t.Fatalf("promote failed: %v", err)
+	}
+	foundAdmin := false
+	for _, m := range ownerView.Members {
+		if m.MachineID == friend.store.MachineID && m.Role == RoleAdmin {
+			foundAdmin = true
+		}
+	}
+	if !foundAdmin {
+		t.Fatalf("friend not promoted to admin: %+v", ownerView.Members)
+	}
+
+	// Friend receives promoted role on next Heartbeat and gets OP applied
+	if err := friend.Heartbeat(ctx, "friend-smp"); err != nil {
+		t.Fatal(err)
+	}
+	if len(appliedAdmin) == 0 {
+		t.Fatal("expected ApplyRole(isAdmin=true) to be triggered for promoted friend")
+	}
+
+	// Owner revokes Friend -> Friend cannot pull/push anymore
+	if _, err := owner.SetMemberRole(ctx, "smp", friend.store.MachineID, RoleRevoked); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := friend.PullAndClaim(ctx, "friend-smp", true); err == nil {
+		t.Fatal("expected revoked friend to be blocked from pulling")
+	}
+}

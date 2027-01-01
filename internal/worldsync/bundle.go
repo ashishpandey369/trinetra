@@ -10,17 +10,46 @@ import (
 	"time"
 )
 
-// LockInfo is stored as active-host.json inside the shared cloud location to prevent dual-hosting.
+// MemberRole describes a friend's permissions in the shared server group.
+type MemberRole string
+
+const (
+	RoleOwner   MemberRole = "owner"
+	RoleAdmin   MemberRole = "admin"
+	RoleCoHost  MemberRole = "cohost"
+	RolePlayer  MemberRole = "player"
+	RoleRevoked MemberRole = "revoked"
+)
+
+// MemberInfo tracks each MineHost friend synced to this server.
+type MemberInfo struct {
+	MachineID         string     `json:"machineId"`
+	HostName          string     `json:"hostName"`
+	MinecraftUsername string     `json:"minecraftUsername,omitempty"`
+	Role              MemberRole `json:"role"`
+	LastSeenAt        string     `json:"lastSeenAt"`
+	ServerRunning     bool       `json:"serverRunning"`
+	JoinAddress       string     `json:"joinAddress,omitempty"`
+	PlayersOnline     int        `json:"playersOnline"`
+	Online            bool       `json:"online,omitempty"` // computed when returning View
+	IsHosting         bool       `json:"isHosting,omitempty"`
+}
+
+// LockInfo is stored as active-host.json inside the shared cloud location to prevent dual-hosting
+// and share live presence + admin/co-host roles across friends' MineHost instances.
 type LockInfo struct {
-	ServerName string `json:"serverName"`
-	ServerType string `json:"serverType"`
-	MCVersion  string `json:"mcVersion"`
-	HostName   string `json:"hostName"`
-	MachineID  string `json:"machineId"`
-	Status     string `json:"status"` // "active" or "released"
-	Revision   int    `json:"revision"`
-	SizeBytes  int64  `json:"sizeBytes"`
-	UpdatedAt  string `json:"updatedAt"`
+	ServerName     string                `json:"serverName"`
+	ServerType     string                `json:"serverType"`
+	MCVersion      string                `json:"mcVersion"`
+	HostName       string                `json:"hostName"`
+	MachineID      string                `json:"machineId"`
+	OwnerMachineID string                `json:"ownerMachineId,omitempty"`
+	Status         string                `json:"status"` // "active" or "released"
+	Revision       int                   `json:"revision"`
+	SizeBytes      int64                 `json:"sizeBytes"`
+	JoinAddress    string                `json:"joinAddress,omitempty"`
+	UpdatedAt      string                `json:"updatedAt"`
+	Members        map[string]MemberInfo `json:"members,omitempty"`
 }
 
 // Included top-level config/player files (always synced).
