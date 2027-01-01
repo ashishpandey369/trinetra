@@ -143,6 +143,8 @@ func NewHandler(
 	h.mux.HandleFunc("POST /api/servers/{id}/sync/members/{machineId}/role", h.handleSyncMemberRole)
 	h.mux.HandleFunc("GET /api/servers/{id}/sync/export", h.handleSyncExport)
 	h.mux.HandleFunc("POST /api/servers/{id}/sync/import", h.handleSyncImport)
+	h.mux.HandleFunc("GET /api/worlds/local", h.handleLocalWorldsList)
+	h.mux.HandleFunc("POST /api/servers/{id}/worlds/import-local", h.handleLocalWorldImport)
 	h.mux.HandleFunc("POST /api/invites/preview", h.handleInvitePreview)
 	h.mux.HandleFunc("POST /api/invites/accept", h.handleInviteAccept)
 	h.mux.HandleFunc("GET /api/servers/{id}/logs/stream", h.handleLogsStream)
@@ -1105,6 +1107,53 @@ func (h *Handler) handleSyncImport(w http.ResponseWriter, r *http.Request) {
 	}
 	if h.notifier != nil {
 		h.notifier.Emit("success", "World Imported", "Extracted world bundle (previous world backed up in .minehost-prev-backup/).", id)
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "imported"})
+}
+
+func (h *Handler) handleLocalWorldsList(w http.ResponseWriter, r *http.Request) {
+	extra := strings.TrimSpace(r.URL.Query().Get("dir"))
+	var worlds []server.LocalWorld
+	if extra != "" {
+		worlds = server.ScanLocalWorlds(extra)
+	} else {
+		worlds = server.ScanLocalWorlds()
+	}
+	if worlds == nil {
+		worlds = []server.LocalWorld{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"worlds": worlds})
+}
+
+func (h *Handler) handleLocalWorldImport(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	var req struct {
+		WorldPath string `json:"worldPath"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON body")
+		return
+	}
+	cleanPath := filepath.Clean(strings.TrimSpace(req.WorldPath))
+	// Only allow paths that actually appear in discovered Minecraft/TLauncher saves folders.
+	allowed := false
+	for _, lw := range server.ScanLocalWorlds() {
+		if strings.EqualFold(filepath.Clean(lw.Path), cleanPath) {
+			allowed = true
+			cleanPath = lw.Path
+			break
+		}
+	}
+	if !allowed {
+		writeError(w, http.StatusBadRequest, "selected path was not found in your TLauncher / Minecraft saves folder")
+		return
+	}
+	if err := h.serverMgr.ImportLocalWorld(id, cleanPath); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if h.notifier != nil {
+		h.notifier.Emit("success", "Local World Imported", fmt.Sprintf("Copied '%s' into server (original TLauncher world is untouched).", filepath.Base(cleanPath)), id)
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "imported"})
 }

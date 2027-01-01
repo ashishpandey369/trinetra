@@ -81,8 +81,9 @@ type CreateRequest struct {
 	MemoryMB     int                `json:"memoryMB"`
 	Port         int                `json:"port"`
 	EULAAccepted bool               `json:"eulaAccepted"`
-	OnlineMode   *bool              `json:"onlineMode,omitempty"`
-	MOTD         string             `json:"motd"`
+	OnlineMode     *bool              `json:"onlineMode,omitempty"`
+	MOTD           string             `json:"motd"`
+	LocalWorldPath string             `json:"localWorldPath,omitempty"`
 }
 
 type managedServer struct {
@@ -369,11 +370,11 @@ func (m *Manager) Create(req CreateRequest) (View, error) {
 		onlineMode = *req.OnlineMode
 	}
 	ms.console.Append("SYSTEM", fmt.Sprintf("Creating server '%s' (%s %s)…", req.Name, req.Type, req.MCVersion))
-	go m.installServerAsync(ms, req.MOTD, onlineMode)
+	go m.installServerAsync(ms, req.MOTD, onlineMode, req.LocalWorldPath)
 	return view, nil
 }
 
-func (m *Manager) installServerAsync(ms *managedServer, motd string, onlineMode bool) {
+func (m *Manager) installServerAsync(ms *managedServer, motd string, onlineMode bool, localWorldPath string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
 	defer cancel()
 
@@ -454,6 +455,14 @@ func (m *Manager) installServerAsync(ms *managedServer, motd string, onlineMode 
 	if err := writeEULA(ms.dir, ms.cfg.EULAAccepted); err != nil {
 		fail(fmt.Errorf("write eula.txt: %w", err))
 		return
+	}
+	if strings.TrimSpace(localWorldPath) != "" {
+		setPhase("Importing selected TLauncher world…", 0, 0)
+		if err := copySingleplayerWorld(localWorldPath, ms.dir, ms.cfg.Type, false); err != nil {
+			ms.console.Append("WARN", fmt.Sprintf("Could not import local world: %v", err))
+		} else {
+			ms.console.Append("SYSTEM", fmt.Sprintf("Imported existing world '%s' into server!", filepath.Base(localWorldPath)))
+		}
 	}
 
 	m.mu.Lock()

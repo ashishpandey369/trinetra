@@ -556,6 +556,19 @@
               </form>
 
               <div class="settings-card">
+                <div class="section-intro compact">
+                  <div>
+                    <h2>Import Existing TLauncher / PC World</h2>
+                    <p>Scan all singleplayer worlds saved on this laptop (<code>.minecraft/saves</code>, TLauncher versions, Prism, MultiMC) and copy one into this server. Your original world is never deleted or modified.</p>
+                  </div>
+                  <button type="button" id="btn-scan-local-worlds" class="btn btn-secondary btn-sm">Scan TLauncher Worlds</button>
+                </div>
+                <div id="local-worlds-list" class="roster-list">
+                  <p class="player-empty">Click <strong>Scan TLauncher Worlds</strong> to find all worlds saved on this laptop.</p>
+                </div>
+              </div>
+
+              <div class="settings-card">
                 <h2>Manual .minehost-world.zip Export / Import</h2>
                 <p class="muted-text">No account needed — download a single zip snapshot to share via WhatsApp, Discord, USB, or Google Drive web. Stop the server first.</p>
                 <div class="inline-actions-row">
@@ -1035,6 +1048,17 @@
             </label>
           </details>
         </div>
+
+        <label class="field">
+          <div class="field-row">
+            <span>Start With Existing TLauncher World (Optional)</span>
+            <button type="button" id="btn-create-scan-worlds" class="chip-btn">Scan Worlds</button>
+          </div>
+          <select id="create-local-world">
+            <option value="">Generate a brand-new world</option>
+          </select>
+          <small class="muted-text">Copies your singleplayer world safely (Nether/End auto-converted for Paper; original world untouched).</small>
+        </label>
 
         <label class="eula-check">
           <input type="checkbox" id="create-eula" checked>

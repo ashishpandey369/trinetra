@@ -1253,7 +1253,127 @@
   function openCreateModal() {
     $('modal-create').showModal();
     loadCatalogVersions();
+    loadLocalWorldsIntoSelect();
     setTimeout(() => $('create-name').focus(), 40);
+  }
+
+  async function fetchLocalWorlds() {
+    const data = await api('/api/worlds/local');
+    return data.worlds || [];
+  }
+
+  async function loadLocalWorldsIntoSelect() {
+    const sel = $('create-local-world');
+    if (!sel) return;
+    const prev = sel.value;
+    try {
+      const worlds = await fetchLocalWorlds();
+      sel.replaceChildren();
+      const def = document.createElement('option');
+      def.value = '';
+      def.textContent = worlds.length ? 'Generate a brand-new world' : 'No TLauncher worlds found (creates new world)';
+      sel.appendChild(def);
+      for (const w of worlds) {
+        const opt = document.createElement('option');
+        opt.value = w.path;
+        const mb = ((w.sizeBytes || 0) / (1024 * 1024)).toFixed(1);
+        const ver = w.mcVersion ? ` · ${w.mcVersion}` : '';
+        opt.textContent = `${w.levelName}${ver} (${mb} MB · ${w.source})`;
+        sel.appendChild(opt);
+      }
+      if (prev) sel.value = prev;
+    } catch {
+      // Keep default option silently.
+    }
+  }
+
+  async function scanLocalWorldsForServer(serverId) {
+    const box = $('local-worlds-list');
+    if (!box) return;
+    box.replaceChildren();
+    const loading = document.createElement('p');
+    loading.className = 'player-empty';
+    loading.textContent = 'Scanning laptop for TLauncher / Minecraft worlds…';
+    box.appendChild(loading);
+    try {
+      const worlds = await fetchLocalWorlds();
+      box.replaceChildren();
+      if (worlds.length === 0) {
+        const empty = document.createElement('p');
+        empty.className = 'player-empty';
+        empty.textContent = 'No singleplayer worlds found in .minecraft/saves, TLauncher, Prism, or MultiMC.';
+        box.appendChild(empty);
+        return;
+      }
+      for (const w of worlds) {
+        const row = document.createElement('div');
+        row.className = 'roster-row';
+
+        const info = document.createElement('div');
+        info.className = 'roster-info';
+
+        const title = document.createElement('div');
+        title.className = 'roster-title';
+        const strong = document.createElement('strong');
+        strong.textContent = w.levelName;
+        title.appendChild(strong);
+        if (w.mcVersion) {
+          const b = document.createElement('span');
+          b.className = 'meta-chip';
+          b.textContent = w.mcVersion;
+          title.appendChild(b);
+        }
+        if (w.gameMode) {
+          const g = document.createElement('span');
+          g.className = 'meta-chip';
+          g.textContent = w.gameMode;
+          title.appendChild(g);
+        }
+        info.appendChild(title);
+
+        const sub = document.createElement('div');
+        sub.className = 'roster-sub';
+        const dims = ['Overworld'];
+        if (w.hasNether) dims.push('Nether');
+        if (w.hasEnd) dims.push('End');
+        const mb = ((w.sizeBytes || 0) / (1024 * 1024)).toFixed(1);
+        const when = w.lastPlayed ? new Date(w.lastPlayed).toLocaleDateString() : '';
+        sub.textContent = `${w.source} · ${mb} MB · ${dims.join(', ')}${when ? ` · Played ${when}` : ''}`;
+        info.appendChild(sub);
+
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'btn btn-primary btn-sm';
+        btn.textContent = 'Use This World';
+        btn.addEventListener('click', async () => {
+          if (!confirm(`Copy "${w.levelName}" into this server?\n\nYour original TLauncher world will stay untouched. Any existing server world is backed up to .minehost-prev-backup/. Stop the server first.`)) {
+            return;
+          }
+          btn.disabled = true;
+          try {
+            await api(`/api/servers/${encodeURIComponent(serverId)}/worlds/import-local`, {
+              method: 'POST',
+              body: JSON.stringify({ worldPath: w.path }),
+            });
+            toast(`Imported "${w.levelName}"! Start the server to play it.`, 'success');
+          } catch (err) {
+            toast(`Import failed: ${err.message}`, 'error');
+          } finally {
+            btn.disabled = false;
+          }
+        });
+
+        row.appendChild(info);
+        row.appendChild(btn);
+        box.appendChild(row);
+      }
+    } catch (err) {
+      box.replaceChildren();
+      const p = document.createElement('p');
+      p.className = 'player-empty';
+      p.textContent = `Scan failed: ${err.message}`;
+      box.appendChild(p);
+    }
   }
 
   function copyText(text, label) {
@@ -1769,6 +1889,7 @@
         motd: $('create-motd').value.trim(),
         onlineMode: document.querySelector('input[name="create-online-mode"]:checked')?.value !== 'false',
         eulaAccepted: $('create-eula').checked,
+        localWorldPath: $('create-local-world').value || '',
       };
       $('btn-create-submit').disabled = true;
       try {
@@ -2081,6 +2202,14 @@
     $('btn-sync-export').addEventListener('click', () => {
       const srv = getSelectedServer();
       if (srv) window.location.href = `/api/servers/${encodeURIComponent(srv.id)}/sync/export?addons=${$('sync-include-addons').checked}`;
+    });
+    $('btn-scan-local-worlds').addEventListener('click', () => {
+      const srv = getSelectedServer();
+      if (srv) scanLocalWorldsForServer(srv.id);
+    });
+    $('btn-create-scan-worlds').addEventListener('click', async () => {
+      await loadLocalWorldsIntoSelect();
+      toast('Scanned laptop for TLauncher / Minecraft worlds!');
     });
     $('input-sync-import').addEventListener('change', async (e) => {
       const srv = getSelectedServer();
