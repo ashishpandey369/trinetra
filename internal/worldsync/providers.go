@@ -194,13 +194,45 @@ func (p *webdavProvider) ReadLock(ctx context.Context) (*LockInfo, error) {
 	return &lock, nil
 }
 
+func (p *webdavProvider) ensureCollection(ctx context.Context) error {
+	mkResp, err := p.do(ctx, "MKCOL", p.baseURL, nil, 0)
+	if err == nil {
+		code := mkResp.StatusCode
+		_ = mkResp.Body.Close()
+		if code == http.StatusUnauthorized || code == http.StatusForbidden {
+			return fmt.Errorf("login failed (HTTP %d) — use your generated Koofr App Password, NOT your main login password", code)
+		}
+		if code != http.StatusConflict && code != http.StatusNotFound {
+			return nil
+		}
+	}
+	// Parent folder(s) missing (HTTP 409/404): create each nested segment under the root path.
+	schemeEnd := strings.Index(p.baseURL, "://")
+	if schemeEnd < 0 {
+		return nil
+	}
+	rest := p.baseURL[schemeEnd+3:]
+	parts := strings.Split(rest, "/")
+	if len(parts) <= 2 {
+		return nil
+	}
+	cur := p.baseURL[:schemeEnd+3] + parts[0]
+	for _, seg := range parts[1:] {
+		if seg == "" {
+			continue
+		}
+		cur += "/" + seg
+		if r, e := p.do(ctx, "MKCOL", cur, nil, 0); e == nil {
+			_ = r.Body.Close()
+		}
+	}
+	return nil
+}
+
 func (p *webdavProvider) WriteLock(ctx context.Context, lock LockInfo) error {
 	rctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
-	// Ensure folder exists (best-effort MKCOL).
-	if mkResp, err := p.do(rctx, "MKCOL", p.baseURL, nil, 0); err == nil {
-		_ = mkResp.Body.Close()
-	}
+	_ = p.ensureCollection(rctx)
 	data, err := json.MarshalIndent(lock, "", "  ")
 	if err != nil {
 		return err
@@ -217,9 +249,7 @@ func (p *webdavProvider) WriteLock(ctx context.Context, lock LockInfo) error {
 }
 
 func (p *webdavProvider) UploadBundle(ctx context.Context, localZipPath string) error {
-	if mkResp, err := p.do(ctx, "MKCOL", p.baseURL, nil, 0); err == nil {
-		_ = mkResp.Body.Close()
-	}
+	_ = p.ensureCollection(ctx)
 	f, err := os.Open(localZipPath)
 	if err != nil {
 		return err
@@ -261,16 +291,9 @@ func (p *webdavProvider) Test(ctx context.Context) error {
 	}
 	rctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	// Ensure folder exists (201 Created or 405 Method Not Allowed when already present).
-	if mkResp, err := p.do(rctx, "MKCOL", p.baseURL, nil, 0); err == nil {
-		code := mkResp.StatusCode
-		_ = mkResp.Body.Close()
-		if code == http.StatusUnauthorized || code == http.StatusForbidden {
-			return fmt.Errorf("login failed (HTTP %d) — use your generated Koofr App Password, NOT your main login password", code)
-		}
-		if code == http.StatusNotFound || code == http.StatusConflict {
-			return fmt.Errorf("folder path not found (HTTP %d) — use format https://app.koofr.net/dav/Koofr/YourFolder", code)
-		}
+	// Ensure folder exists (including nested parent folders when possible).
+	if err := p.ensureCollection(rctx); err != nil {
+		return err
 	}
 	probeURL := p.fileURL(".minehost-check")
 	putResp, err := p.do(rctx, http.MethodPut, probeURL, strings.NewReader("ok"), 2)
@@ -376,7 +399,38 @@ func (p *githubReleaseProvider) uploadAsset(ctx context.Context, name, contentTy
 	if err != nil {
 		return err
 	}
-	// Delete previous asset with same name so storage stays at 1x world size.
+
+	// Safe upload-first flow: upload new asset under a temporary name BEFORE deleting the previous
+	// good copy, so a dropped connection mid-upload never destroys your backup.
+	tmpName := name + ".uploading"
+	for _, a := range rel.Assets {
+		if a.Name == tmpName {
+			delURL := fmt.Sprintf("https://api.github.com/repos/%s/releases/assets/%d", p.repo, a.ID)
+			if dResp, dErr := p.apiDo(ctx, http.MethodDelete, delURL, nil, "", -1); dErr == nil {
+				_ = dResp.Body.Close()
+			}
+		}
+	}
+
+	uploadBase := strings.Split(rel.UploadURL, "{")[0]
+	upURL := uploadBase + "?name=" + tmpName
+	resp, err := p.apiDo(ctx, http.MethodPost, upURL, r, contentType, size)
+	if err != nil {
+		return err
+	}
+	bodyBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	_ = resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return fmt.Errorf("GitHub asset upload HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(bodyBytes)))
+	}
+	var created struct {
+		ID int64 `json:"id"`
+	}
+	if err := json.Unmarshal(bodyBytes, &created); err != nil || created.ID == 0 {
+		return fmt.Errorf("parse uploaded GitHub asset metadata failed")
+	}
+
+	// Delete previous asset(s) only AFTER the new upload succeeded.
 	for _, a := range rel.Assets {
 		if a.Name == name {
 			delURL := fmt.Sprintf("https://api.github.com/repos/%s/releases/assets/%d", p.repo, a.ID)
@@ -385,16 +439,18 @@ func (p *githubReleaseProvider) uploadAsset(ctx context.Context, name, contentTy
 			}
 		}
 	}
-	uploadBase := strings.Split(rel.UploadURL, "{")[0]
-	upURL := uploadBase + "?name=" + name
-	resp, err := p.apiDo(ctx, http.MethodPost, upURL, r, contentType, size)
+
+	// Rename temp asset to final name via GitHub PATCH API.
+	patchBody, _ := json.Marshal(map[string]string{"name": name})
+	patchURL := fmt.Sprintf("https://api.github.com/repos/%s/releases/assets/%d", p.repo, created.ID)
+	pResp, err := p.apiDo(ctx, http.MethodPatch, patchURL, bytes.NewReader(patchBody), "application/json", int64(len(patchBody)))
 	if err != nil {
-		return err
+		return fmt.Errorf("finalize uploaded GitHub asset rename: %w", err)
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		return fmt.Errorf("GitHub asset upload HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	defer pResp.Body.Close()
+	if pResp.StatusCode < 200 || pResp.StatusCode >= 300 {
+		pb, _ := io.ReadAll(io.LimitReader(pResp.Body, 512))
+		return fmt.Errorf("finalize GitHub asset rename HTTP %d: %s", pResp.StatusCode, strings.TrimSpace(string(pb)))
 	}
 	return nil
 }

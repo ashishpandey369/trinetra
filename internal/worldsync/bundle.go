@@ -77,6 +77,25 @@ var syncAddonDirs = []string{
 	"config",
 }
 
+// worldDirsForServer returns the standard world folders plus any custom level-name configured in server.properties.
+func worldDirsForServer(serverDir string) []string {
+	dirs := append([]string(nil), syncWorldDirs...)
+	if data, err := os.ReadFile(filepath.Join(serverDir, "server.properties")); err == nil {
+		for _, line := range strings.Split(strings.ReplaceAll(string(data), "\r\n", "\n"), "\n") {
+			line = strings.TrimSpace(line)
+			if strings.HasPrefix(line, "level-name=") {
+				name := strings.TrimSpace(strings.TrimPrefix(line, "level-name="))
+				// Clean and guard against path traversal.
+				if name != "" && name != "world" && !strings.ContainsAny(name, `/\`) && name != "." && name != ".." {
+					dirs = append(dirs, name, name+"_nether", name+"_the_end")
+				}
+				break
+			}
+		}
+	}
+	return dirs
+}
+
 // CreateBundleZip compresses the server's worlds, configs, player lists (and optionally plugins/mods)
 // into a single zip file, excluding heavy/static files like server.jar, Java, libraries, cache, and logs.
 func CreateBundleZip(serverDir, destZip string, includeAddons bool) (int64, error) {
@@ -96,12 +115,11 @@ func CreateBundleZip(serverDir, destZip string, includeAddons bool) (int64, erro
 	}()
 
 	zw := zip.NewWriter(f)
-	dirs := append([]string(nil), syncWorldDirs...)
+	dirs := worldDirsForServer(serverDir)
 	if includeAddons {
 		dirs = append(dirs, syncAddonDirs...)
 	}
 
-	// Also include custom level-name if different from "world".
 	for _, fn := range syncFiles {
 		full := filepath.Join(serverDir, fn)
 		info, err := os.Stat(full)
@@ -211,13 +229,24 @@ func ExtractBundleZip(zipPath, serverDir string) error {
 	}
 
 	// Backup existing world folders inside .minehost-prev-backup/ before overwriting.
+	// If extraction fails mid-way, automatically roll back from this backup.
 	backupRoot := filepath.Join(serverDir, ".minehost-prev-backup")
 	_ = os.RemoveAll(backupRoot)
 	_ = os.MkdirAll(backupRoot, 0o755)
-	for _, d := range syncWorldDirs {
+	var backedUp []string
+	for _, d := range worldDirsForServer(serverDir) {
 		src := filepath.Join(serverDir, d)
 		if info, err := os.Stat(src); err == nil && info.IsDir() {
-			_ = os.Rename(src, filepath.Join(backupRoot, d))
+			if os.Rename(src, filepath.Join(backupRoot, d)) == nil {
+				backedUp = append(backedUp, d)
+			}
+		}
+	}
+	rollback := func() {
+		for _, d := range backedUp {
+			dst := filepath.Join(serverDir, d)
+			_ = os.RemoveAll(dst)
+			_ = os.Rename(filepath.Join(backupRoot, d), dst)
 		}
 	}
 
@@ -225,29 +254,35 @@ func ExtractBundleZip(zipPath, serverDir string) error {
 		target := filepath.Join(cleanBase, filepath.FromSlash(zf.Name))
 		if zf.FileInfo().IsDir() {
 			if err := os.MkdirAll(target, 0o755); err != nil {
+				rollback()
 				return err
 			}
 			continue
 		}
 		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+			rollback()
 			return err
 		}
 		rc, err := zf.Open()
 		if err != nil {
+			rollback()
 			return err
 		}
 		out, err := os.OpenFile(target, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o644)
 		if err != nil {
 			_ = rc.Close()
+			rollback()
 			return err
 		}
 		_, copyErr := io.Copy(out, rc)
 		_ = rc.Close()
 		closeErr := out.Close()
 		if copyErr != nil {
+			rollback()
 			return copyErr
 		}
 		if closeErr != nil {
+			rollback()
 			return closeErr
 		}
 	}
