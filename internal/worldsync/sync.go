@@ -699,6 +699,19 @@ func (m *Manager) TestConnection(ctx context.Context, serverID string, override 
 	return prov.Test(ctx)
 }
 
+// TestProviderConfig verifies cloud credentials without requiring an existing server ID
+// (used by the Create Server modal's Check Cloud Connection button).
+func TestProviderConfig(ctx context.Context, cfg Config) error {
+	if cfg.ServerID == "" {
+		cfg.ServerID = "probe"
+	}
+	prov, err := buildProvider(cfg)
+	if err != nil {
+		return err
+	}
+	return prov.Test(ctx)
+}
+
 // CreateInvite builds a one-click invite code bundling server specs and cloud sync credentials.
 func (m *Manager) CreateInvite(serverID string, role MemberRole, friendUsername, pin string, port, memoryMB int, motd string, onlineMode bool) (string, error) {
 	if role != RoleAdmin && role != RoleCoHost && role != RolePlayer {

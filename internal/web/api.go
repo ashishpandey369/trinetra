@@ -138,6 +138,7 @@ func NewHandler(
 	h.mux.HandleFunc("POST /api/servers/{id}/sync/push", h.handleSyncPush)
 	h.mux.HandleFunc("POST /api/servers/{id}/sync/pull", h.handleSyncPull)
 	h.mux.HandleFunc("POST /api/servers/{id}/sync/test", h.handleSyncTest)
+	h.mux.HandleFunc("POST /api/sync/test", h.handleSyncTestGlobal)
 	h.mux.HandleFunc("POST /api/servers/{id}/sync/invite", h.handleSyncInvite)
 	h.mux.HandleFunc("POST /api/servers/{id}/sync/heartbeat", h.handleSyncHeartbeat)
 	h.mux.HandleFunc("POST /api/servers/{id}/sync/members/{machineId}/role", h.handleSyncMemberRole)
@@ -875,6 +876,19 @@ func (h *Handler) handleSyncTest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok", "message": "Connection successful! Read & write verified."})
+}
+
+func (h *Handler) handleSyncTestGlobal(w http.ResponseWriter, r *http.Request) {
+	var cfg worldsync.Config
+	if err := json.NewDecoder(r.Body).Decode(&cfg); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON body")
+		return
+	}
+	if err := worldsync.TestProviderConfig(r.Context(), cfg); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ok", "message": "Cloud connected! Read & write verified."})
 }
 
 func (h *Handler) handleSyncInvite(w http.ResponseWriter, r *http.Request) {

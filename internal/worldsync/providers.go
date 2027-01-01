@@ -253,6 +253,12 @@ func (p *webdavProvider) DownloadBundle(ctx context.Context, destZipPath string)
 }
 
 func (p *webdavProvider) Test(ctx context.Context) error {
+	if !strings.HasPrefix(strings.ToLower(p.baseURL), "http://") && !strings.HasPrefix(strings.ToLower(p.baseURL), "https://") {
+		return fmt.Errorf("folder URL must start with https:// (for Koofr: https://app.koofr.net/dav/Koofr/MineHost-SMP)")
+	}
+	if p.username == "" || p.password == "" {
+		return fmt.Errorf("enter both your Koofr email and generated App Password first (click 'Get App Password' to create one)")
+	}
 	rctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	// Ensure folder exists (201 Created or 405 Method Not Allowed when already present).
@@ -260,21 +266,24 @@ func (p *webdavProvider) Test(ctx context.Context) error {
 		code := mkResp.StatusCode
 		_ = mkResp.Body.Close()
 		if code == http.StatusUnauthorized || code == http.StatusForbidden {
-			return fmt.Errorf("login failed (HTTP %d) — check your Koofr email and App Password (not your main password)", code)
+			return fmt.Errorf("login failed (HTTP %d) — use your generated Koofr App Password, NOT your main login password", code)
+		}
+		if code == http.StatusNotFound || code == http.StatusConflict {
+			return fmt.Errorf("folder path not found (HTTP %d) — use format https://app.koofr.net/dav/Koofr/YourFolder", code)
 		}
 	}
 	probeURL := p.fileURL(".minehost-check")
 	putResp, err := p.do(rctx, http.MethodPut, probeURL, strings.NewReader("ok"), 2)
 	if err != nil {
-		return fmt.Errorf("could not reach WebDAV server: %w", err)
+		return fmt.Errorf("could not reach cloud drive: %w", err)
 	}
 	code := putResp.StatusCode
 	_ = putResp.Body.Close()
 	if code == http.StatusUnauthorized || code == http.StatusForbidden {
-		return fmt.Errorf("login failed (HTTP %d) — verify your email & generated App Password", code)
+		return fmt.Errorf("login failed (HTTP %d) — double-check your Koofr email & generated App Password", code)
 	}
 	if code < 200 || code >= 300 {
-		return fmt.Errorf("WebDAV write test failed (HTTP %d) — check the folder URL", code)
+		return fmt.Errorf("cloud write test failed (HTTP %d) — verify the WebDAV folder URL exists", code)
 	}
 	if delResp, err := p.do(rctx, http.MethodDelete, probeURL, nil, -1); err == nil {
 		_ = delResp.Body.Close()
@@ -468,6 +477,12 @@ func (p *githubReleaseProvider) DownloadBundle(ctx context.Context, destZipPath 
 }
 
 func (p *githubReleaseProvider) Test(ctx context.Context) error {
+	if p.repo == "" || !strings.Contains(p.repo, "/") {
+		return fmt.Errorf("enter repository in owner/repo format (e.g. yourname/mc-world)")
+	}
+	if p.token == "" {
+		return fmt.Errorf("enter your GitHub personal access token with repo scope")
+	}
 	rctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	resp, err := p.apiDo(rctx, http.MethodGet, fmt.Sprintf("https://api.github.com/repos/%s", p.repo), nil, "", -1)
@@ -475,6 +490,12 @@ func (p *githubReleaseProvider) Test(ctx context.Context) error {
 		return err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		return fmt.Errorf("GitHub login failed (HTTP %d) — check your token and 'repo' permission", resp.StatusCode)
+	}
+	if resp.StatusCode == http.StatusNotFound {
+		return fmt.Errorf("GitHub repository '%s' not found (check owner/repo spelling or token access)", p.repo)
+	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return fmt.Errorf("GitHub repo check failed (HTTP %d) — verify owner/repo and token scope", resp.StatusCode)
 	}
