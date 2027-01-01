@@ -12,6 +12,11 @@
     javaPollTimer: null,
     refreshTimer: null,
     versionsRequestSeq: 0,
+    autoMode: 'app',
+    installedApps: [],
+    lastNotifId: 0,
+    unreadNotifs: 0,
+    publicIP: '',
   };
 
   const PROPERTY_DEFS = [
@@ -44,9 +49,14 @@
     el.className = `toast ${type}`;
     el.textContent = message;
     $('toast-container').appendChild(el);
-    setTimeout(() => {
-      el.remove();
-    }, 3400);
+    setTimeout(() => el.remove(), 4200);
+  }
+
+  function sendBrowserNotification(title, body) {
+    if (!('Notification' in window) || Notification.permission !== 'granted') return;
+    try {
+      new Notification(title, { body });
+    } catch (_) {}
   }
 
   async function api(path, options = {}) {
@@ -85,8 +95,73 @@
       $('host-meta').textContent = `v${state.info.version} · ${osLabel}/${state.info.arch}`;
       $('data-dir-label').textContent = state.info.dataDir;
       $('data-dir-label').title = state.info.dataDir;
-    } catch (err) {
+    } catch (_) {
       $('host-meta').textContent = 'Offline';
+    }
+  }
+
+  async function pollNotifications(initial = false) {
+    try {
+      const url = initial ? '/api/notifications' : `/api/notifications?after=${state.lastNotifId}`;
+      const data = await api(url);
+      const events = data.events || [];
+      if (initial) {
+        if (events.length > 0) {
+          state.lastNotifId = Math.max(...events.map((e) => e.id));
+        }
+        return;
+      }
+      for (const ev of events) {
+        if (ev.id > state.lastNotifId) state.lastNotifId = ev.id;
+        toast(`${ev.title}: ${ev.message}`, ev.level || 'info');
+        sendBrowserNotification(ev.title, ev.message);
+        state.unreadNotifs++;
+      }
+      updateNotifBadge();
+    } catch (_) {}
+  }
+
+  function updateNotifBadge() {
+    const badge = $('notif-badge');
+    badge.classList.toggle('hidden', state.unreadNotifs <= 0);
+    badge.textContent = String(state.unreadNotifs > 99 ? '99+' : state.unreadNotifs);
+  }
+
+  async function openNotificationsModal() {
+    state.unreadNotifs = 0;
+    updateNotifBadge();
+    $('modal-notifications').showModal();
+    try {
+      const data = await api('/api/notifications');
+      const list = $('notif-history-list');
+      list.replaceChildren();
+      const events = data.events || [];
+      if (events.length === 0) {
+        const empty = document.createElement('p');
+        empty.className = 'muted-text';
+        empty.textContent = 'No notifications yet. Server online, auto-launch, and error alerts appear here.';
+        list.appendChild(empty);
+        return;
+      }
+      for (const ev of events) {
+        const row = document.createElement('div');
+        row.className = `notif-row ${ev.level || 'info'}`;
+        const head = document.createElement('div');
+        head.className = 'notif-row-head';
+        const title = document.createElement('strong');
+        title.textContent = ev.title;
+        const ts = document.createElement('span');
+        ts.className = 'muted-label tabular';
+        ts.textContent = new Date(ev.timestamp).toLocaleTimeString();
+        head.append(title, ts);
+        const msg = document.createElement('div');
+        msg.className = 'notif-row-msg';
+        msg.textContent = ev.message;
+        row.append(head, msg);
+        list.appendChild(row);
+      }
+    } catch (err) {
+      toast(err.message, 'error');
     }
   }
 
@@ -102,9 +177,7 @@
       }
       renderSidebar();
       renderSelectedServer();
-    } catch (err) {
-      // Quietly retry on next poll tick.
-    }
+    } catch (_) {}
   }
 
   function renderSidebar() {
@@ -158,6 +231,8 @@
     renderSelectedServer();
     if (state.activeTab === 'properties') {
       loadProperties(id);
+    } else if (state.activeTab === 'players') {
+      loadPlayers(id);
     }
     syncSettingsForm();
   }
@@ -179,9 +254,19 @@
     badge.className = `status-badge ${srv.status}`;
     badge.textContent = srv.status;
 
+    const verifyBadge = $('srv-verify-badge');
+    if (srv.onlineMode) {
+      verifyBadge.className = 'meta-chip verify-chip verified';
+      verifyBadge.textContent = srv.whitelistEnabled ? 'Mojang Verified · Whitelist ON' : 'Mojang Verified';
+    } else {
+      verifyBadge.className = 'meta-chip verify-chip offline';
+      verifyBadge.textContent = srv.whitelistEnabled ? 'Offline Mode · Whitelist ON' : 'Offline Mode (Unverified)';
+    }
+
     $('srv-build-badge').textContent = srv.buildLabel || `${srv.type} ${srv.mcVersion}`;
     $('srv-java-badge').textContent = `Java ${srv.javaMajor || '?'}`;
     $('srv-mem-badge').textContent = `${srv.memoryMB} MB RAM`;
+    $('srv-size-badge').textContent = formatBytes(srv.dirSizeBytes);
 
     const pidBadge = $('srv-pid-badge');
     if (srv.pid) {
@@ -199,6 +284,8 @@
       $('btn-copy-lan').classList.add('hidden');
     }
 
+    $('public-ip-label').textContent = state.publicIP ? `Public: ${state.publicIP}:${srv.port}` : 'Check Public IP';
+
     const isBusy = srv.status === 'running' || srv.status === 'starting' || srv.status === 'stopping';
     const isInstalling = srv.status === 'installing';
     $('btn-start').classList.toggle('hidden', isBusy || isInstalling);
@@ -207,7 +294,6 @@
     $('btn-restart').classList.toggle('hidden', srv.status !== 'running');
     $('btn-kill').classList.toggle('hidden', !isBusy);
 
-    // Install / Java-download progress banner
     const showProgress = isInstalling || Boolean(srv.setupPhase);
     $('banner-install').classList.toggle('hidden', !showProgress);
     if (showProgress) {
@@ -233,13 +319,12 @@
       $('error-text').textContent = srv.errorMessage;
     }
 
-    // Console input enabled state
     const canSend = srv.status === 'running' || srv.status === 'starting';
     $('console-input').disabled = !canSend;
     $('btn-send-cmd').disabled = !canSend;
 
-    // Delete button disabled when running or installing
-    $('btn-delete-server').disabled = isBusy || isInstalling;
+    // Allow Delete even while running (Delete modal stops server safely first when confirmed).
+    $('btn-delete-server').disabled = isInstalling;
 
     ensureLogStream(srv.id);
     if (state.activeTab === 'settings' && document.activeElement?.closest('#settings-form') == null) {
@@ -266,8 +351,7 @@
     state.logSource = src;
     src.onmessage = (ev) => {
       try {
-        const entry = JSON.parse(ev.data);
-        appendLogEntry(entry);
+        appendLogEntry(JSON.parse(ev.data));
       } catch (_) {}
     };
   }
@@ -310,11 +394,85 @@
     if (!srv) return;
     if (tabName === 'properties') {
       loadProperties(srv.id);
+    } else if (tabName === 'players') {
+      loadPlayers(srv.id);
     } else if (tabName === 'settings') {
       syncSettingsForm();
     }
   }
 
+  // --- Players & Verification ---
+  async function loadPlayers(serverId) {
+    try {
+      const info = await api(`/api/servers/${encodeURIComponent(serverId)}/players`);
+      $('verify-online-mode').checked = Boolean(info.onlineMode);
+      $('verify-whitelist').checked = Boolean(info.whitelistEnabled);
+      $('verify-secure-profile').checked = Boolean(info.enforceSecureProfile);
+      $('verify-offline-warning').classList.toggle('hidden', Boolean(info.onlineMode));
+
+      renderPlayerList('list-whitelist', info.whitelist || [], 'whitelist-remove', 'Remove');
+      renderPlayerList('list-ops', info.ops || [], 'deop', 'Revoke OP');
+      renderPlayerList('list-banned', info.banned || [], 'pardon', 'Unban');
+    } catch (err) {
+      toast(`Failed to load player lists: ${err.message}`, 'error');
+    }
+  }
+
+  function renderPlayerList(containerId, entries, removeAction, removeLabel) {
+    const box = $(containerId);
+    box.replaceChildren();
+    if (entries.length === 0) {
+      const empty = document.createElement('p');
+      empty.className = 'muted-text';
+      empty.textContent = 'None yet.';
+      box.appendChild(empty);
+      return;
+    }
+    for (const p of entries) {
+      const row = document.createElement('div');
+      row.className = 'player-row';
+
+      const info = document.createElement('div');
+      const name = document.createElement('strong');
+      name.textContent = p.name;
+      info.appendChild(name);
+      if (p.reason) {
+        const reason = document.createElement('div');
+        reason.className = 'muted-label';
+        reason.textContent = p.reason;
+        info.appendChild(reason);
+      }
+
+      const actions = document.createElement('div');
+      actions.className = 'player-row-actions';
+      const rmBtn = document.createElement('button');
+      rmBtn.type = 'button';
+      rmBtn.className = 'btn btn-ghost btn-sm';
+      rmBtn.textContent = removeLabel;
+      rmBtn.addEventListener('click', () => runPlayerAction(removeAction, p.name, ''));
+      actions.appendChild(rmBtn);
+
+      row.append(info, actions);
+      box.appendChild(row);
+    }
+  }
+
+  async function runPlayerAction(action, username, reason) {
+    const srv = getSelectedServer();
+    if (!srv) return;
+    try {
+      await api(`/api/servers/${encodeURIComponent(srv.id)}/players/${encodeURIComponent(action)}`, {
+        method: 'POST',
+        body: JSON.stringify({ username, reason }),
+      });
+      toast(`Updated player "${username}" (${action})`, 'success');
+      setTimeout(() => loadPlayers(srv.id), 300);
+    } catch (err) {
+      toast(err.message, 'error');
+    }
+  }
+
+  // --- Properties ---
   async function loadProperties(serverId) {
     try {
       const data = await api(`/api/servers/${encodeURIComponent(serverId)}/properties`);
@@ -404,10 +562,198 @@
     $('set-mem-label').textContent = `${srv.memoryMB} MB`;
     $('set-jvm-args').value = srv.extraJvmArgs || '';
     $('set-dir').textContent = srv.dir;
+    $('set-dir-size').textContent = formatBytes(srv.dirSizeBytes);
     $('set-java-path').textContent = srv.javaPath || `Auto (Java ${srv.javaMajor})`;
   }
 
-  // Catalog versions loader
+  // --- Auto Launch Modal ---
+  async function openAutoLaunchModal() {
+    const srvSelect = $('auto-server-select');
+    srvSelect.replaceChildren();
+    if (state.servers.length === 0) {
+      const opt = document.createElement('option');
+      opt.value = '';
+      opt.textContent = 'Create a server first…';
+      srvSelect.appendChild(opt);
+    } else {
+      for (const s of state.servers) {
+        const opt = document.createElement('option');
+        opt.value = s.id;
+        opt.textContent = `${s.name} (${s.joinLocal})`;
+        if (s.id === state.selectedId) opt.selected = true;
+        srvSelect.appendChild(opt);
+      }
+    }
+    const sel = getSelectedServer();
+    $('auto-address-input').value = sel ? sel.joinLocal : 'localhost:25565';
+    setAutoLaunchMode(state.autoMode);
+    $('modal-autolaunch').showModal();
+    await Promise.all([loadInstalledApps(), refreshAutoLaunchRules()]);
+  }
+
+  function setAutoLaunchMode(mode) {
+    state.autoMode = mode;
+    $('auto-tab-app').classList.toggle('active', mode === 'app');
+    $('auto-tab-app').setAttribute('aria-selected', String(mode === 'app'));
+    $('auto-tab-address').classList.toggle('active', mode === 'address');
+    $('auto-tab-address').setAttribute('aria-selected', String(mode === 'address'));
+    $('auto-panel-app').classList.toggle('hidden', mode !== 'app');
+    $('auto-panel-address').classList.toggle('hidden', mode !== 'address');
+  }
+
+  async function loadInstalledApps() {
+    try {
+      const data = await api('/api/apps');
+      state.installedApps = data.apps || [];
+      renderInstalledApps();
+    } catch (err) {
+      toast(`Failed to scan apps: ${err.message}`, 'error');
+    }
+  }
+
+  function renderInstalledApps() {
+    const q = $('auto-app-search').value.trim().toLowerCase();
+    const list = $('auto-app-list');
+    list.replaceChildren();
+    const selectedProc = $('auto-app-process').value.trim().toLowerCase();
+
+    const filtered = state.installedApps.filter(
+      (a) => !q || a.name.toLowerCase().includes(q) || a.processName.toLowerCase().includes(q)
+    );
+    if (filtered.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'muted-text';
+      empty.style.padding = '8px';
+      empty.textContent = 'No matching apps found. You can type a process name manually below.';
+      list.appendChild(empty);
+      return;
+    }
+
+    for (const app of filtered) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `app-pick-btn${selectedProc === app.processName.toLowerCase() ? ' selected' : ''}`;
+      btn.addEventListener('click', () => {
+        $('auto-app-name').value = app.name;
+        $('auto-app-process').value = app.processName;
+        renderInstalledApps();
+      });
+
+      const name = document.createElement('span');
+      name.className = 'app-pick-name';
+      name.textContent = app.name;
+
+      const proc = document.createElement('span');
+      proc.className = 'app-pick-proc';
+      proc.textContent = app.processName;
+
+      btn.append(name, proc);
+      if (app.running) {
+        const tag = document.createElement('span');
+        tag.className = 'app-running-tag';
+        tag.textContent = 'RUNNING NOW';
+        btn.appendChild(tag);
+      }
+      list.appendChild(btn);
+    }
+  }
+
+  async function refreshAutoLaunchRules() {
+    try {
+      const data = await api('/api/autolaunch');
+      $('chk-login-autostart').checked = Boolean(data.loginAutostart);
+      const list = $('autolaunch-rules-list');
+      list.replaceChildren();
+      const rules = data.rules || [];
+      if (rules.length === 0) {
+        const empty = document.createElement('p');
+        empty.className = 'muted-text';
+        empty.textContent = 'No auto-launch rules yet. Pick an app or enter a Minecraft address above.';
+        list.appendChild(empty);
+        return;
+      }
+
+      for (const r of rules) {
+        const row = document.createElement('div');
+        row.className = 'rule-row';
+
+        const info = document.createElement('div');
+        info.className = 'rule-info';
+
+        const title = document.createElement('div');
+        title.className = 'rule-title';
+        const label = r.mode === 'app'
+          ? `App: ${r.appName} → ${r.serverName || r.serverId}`
+          : `Address: ${r.address} → ${r.serverName || r.serverId}`;
+        title.appendChild(document.createTextNode(label));
+
+        const stateChip = document.createElement('span');
+        stateChip.className = `status-badge ${r.activeState}`;
+        stateChip.textContent = r.activeState;
+        title.appendChild(stateChip);
+        info.appendChild(title);
+
+        const meta = document.createElement('div');
+        meta.className = 'rule-meta';
+        if (r.mode === 'app') {
+          meta.textContent = `Watches process: ${r.processName}`;
+        } else {
+          meta.textContent = r.wakeOnPing ? 'Wakes on server list ping or join' : 'Wakes when player clicks Join';
+        }
+        if (r.lastTriggered) {
+          meta.textContent += ` · Last triggered ${new Date(r.lastTriggered).toLocaleString()}`;
+        }
+        info.appendChild(meta);
+
+        if (r.lastError) {
+          const errDiv = document.createElement('div');
+          errDiv.className = 'rule-err';
+          errDiv.textContent = r.lastError;
+          info.appendChild(errDiv);
+        }
+
+        const actions = document.createElement('div');
+        actions.className = 'rule-actions';
+        const toggleBtn = document.createElement('button');
+        toggleBtn.type = 'button';
+        toggleBtn.className = 'btn btn-secondary btn-sm';
+        toggleBtn.textContent = r.enabled ? 'Pause' : 'Enable';
+        toggleBtn.addEventListener('click', async () => {
+          try {
+            await api(`/api/autolaunch/${encodeURIComponent(r.id)}/toggle`, {
+              method: 'POST',
+              body: JSON.stringify({ enabled: !r.enabled }),
+            });
+            refreshAutoLaunchRules();
+          } catch (err) {
+            toast(err.message, 'error');
+          }
+        });
+
+        const delBtn = document.createElement('button');
+        delBtn.type = 'button';
+        delBtn.className = 'btn btn-ghost btn-sm';
+        delBtn.textContent = 'Remove';
+        delBtn.addEventListener('click', async () => {
+          try {
+            await api(`/api/autolaunch/${encodeURIComponent(r.id)}`, { method: 'DELETE' });
+            toast('Removed auto-launch rule', 'success');
+            refreshAutoLaunchRules();
+          } catch (err) {
+            toast(err.message, 'error');
+          }
+        });
+
+        actions.append(toggleBtn, delBtn);
+        row.append(info, actions);
+        list.appendChild(row);
+      }
+    } catch (err) {
+      toast(err.message, 'error');
+    }
+  }
+
+  // --- Catalog versions loader ---
   async function loadCatalogVersions() {
     const seq = ++state.versionsRequestSeq;
     const type = document.querySelector('input[name="create-type"]:checked')?.value || 'paper';
@@ -449,7 +795,7 @@
     }
   }
 
-  // Java Manager
+  // --- Java Manager ---
   async function refreshJavaModal() {
     try {
       const data = await api('/api/java');
@@ -578,9 +924,33 @@
     }
   }
 
+  async function installDesktopShortcut() {
+    try {
+      const data = await api('/api/app/install-shortcut', { method: 'POST' });
+      toast(`Shortcut installed: ${data.location}`, 'success');
+    } catch (err) {
+      toast(`Could not create shortcut: ${err.message}`, 'error');
+    }
+  }
+
   function bindEvents() {
     $('btn-new-server').addEventListener('click', openCreateModal);
     $('btn-empty-create').addEventListener('click', openCreateModal);
+    $('btn-install-shortcut').addEventListener('click', installDesktopShortcut);
+    $('btn-empty-shortcut').addEventListener('click', installDesktopShortcut);
+
+    $('btn-auto-launch').addEventListener('click', openAutoLaunchModal);
+    $('btn-srv-autolaunch').addEventListener('click', openAutoLaunchModal);
+    $('btn-notifications').addEventListener('click', openNotificationsModal);
+
+    $('btn-enable-browser-notif').addEventListener('click', async () => {
+      if (!('Notification' in window)) {
+        toast('Browser notifications not supported in this window', 'warn');
+        return;
+      }
+      const perm = await Notification.requestPermission();
+      toast(perm === 'granted' ? 'Browser alerts enabled!' : `Notification permission: ${perm}`, perm === 'granted' ? 'success' : 'warn');
+    });
 
     $('btn-java-manager').addEventListener('click', () => {
       $('modal-java').showModal();
@@ -595,18 +965,69 @@
     });
 
     for (const btn of document.querySelectorAll('[data-close-modal]')) {
-      btn.addEventListener('click', () => {
-        $(btn.dataset.closeModal).close();
-      });
+      btn.addEventListener('click', () => $(btn.dataset.closeModal).close());
     }
 
-    // Light dismiss for dialogs when clicking backdrop.
     for (const dlg of document.querySelectorAll('dialog.modal')) {
       dlg.addEventListener('click', (e) => {
         if (e.target === dlg) dlg.close();
       });
     }
 
+    // Auto Launch modal events
+    $('auto-tab-app').addEventListener('click', () => setAutoLaunchMode('app'));
+    $('auto-tab-address').addEventListener('click', () => setAutoLaunchMode('address'));
+    $('auto-app-search').addEventListener('input', renderInstalledApps);
+    $('btn-refresh-apps').addEventListener('click', loadInstalledApps);
+    $('auto-server-select').addEventListener('change', (e) => {
+      const s = state.servers.find((x) => x.id === e.target.value);
+      if (s) $('auto-address-input').value = s.joinLocal;
+    });
+
+    $('btn-add-autolaunch').addEventListener('click', async () => {
+      const serverId = $('auto-server-select').value;
+      if (!serverId) {
+        toast('Please create a server first', 'error');
+        return;
+      }
+      const payload = {
+        serverId,
+        mode: state.autoMode,
+        notify: $('auto-notify').checked,
+      };
+      if (state.autoMode === 'app') {
+        payload.appName = $('auto-app-name').value.trim();
+        payload.processName = $('auto-app-process').value.trim() || payload.appName;
+      } else {
+        payload.address = $('auto-address-input').value.trim();
+        payload.wakeOnPing = $('auto-wake-on-ping').checked;
+      }
+      try {
+        await api('/api/autolaunch', {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        });
+        toast('Auto Launch rule saved!', 'success');
+        await refreshAutoLaunchRules();
+      } catch (err) {
+        toast(err.message, 'error');
+      }
+    });
+
+    $('chk-login-autostart').addEventListener('change', async (e) => {
+      try {
+        await api('/api/autolaunch/login', {
+          method: 'PUT',
+          body: JSON.stringify({ enabled: e.target.checked }),
+        });
+        toast(e.target.checked ? 'MineHost will start on login' : 'Disabled login autostart', 'success');
+      } catch (err) {
+        e.target.checked = !e.target.checked;
+        toast(err.message, 'error');
+      }
+    });
+
+    // Create Server events
     for (const radio of document.querySelectorAll('input[name="create-type"]')) {
       radio.addEventListener('change', loadCatalogVersions);
     }
@@ -695,6 +1116,22 @@
       const srv = getSelectedServer();
       if (srv && srv.joinLan) copyText(srv.joinLan, 'LAN address');
     });
+    $('btn-check-public-ip').addEventListener('click', async () => {
+      const srv = getSelectedServer();
+      if (!srv) return;
+      if (state.publicIP) {
+        copyText(`${state.publicIP}:${srv.port}`, 'public address');
+        return;
+      }
+      try {
+        const data = await api('/api/network/public-ip');
+        state.publicIP = data.ip;
+        renderSelectedServer();
+        copyText(`${state.publicIP}:${srv.port}`, 'public address');
+      } catch (err) {
+        toast(err.message, 'error');
+      }
+    });
 
     for (const tab of document.querySelectorAll('.tab')) {
       tab.addEventListener('click', () => switchTab(tab.dataset.tab));
@@ -734,6 +1171,52 @@
 
     $('btn-clear-log').addEventListener('click', () => {
       $('console-output').replaceChildren();
+    });
+
+    // Players & Verification events
+    $('verify-online-mode').addEventListener('change', (e) => {
+      $('verify-offline-warning').classList.toggle('hidden', e.target.checked);
+    });
+
+    $('btn-save-verification').addEventListener('click', async () => {
+      const srv = getSelectedServer();
+      if (!srv) return;
+      try {
+        await api(`/api/servers/${encodeURIComponent(srv.id)}/verification`, {
+          method: 'PUT',
+          body: JSON.stringify({
+            onlineMode: $('verify-online-mode').checked,
+            whitelistEnabled: $('verify-whitelist').checked,
+            enforceSecureProfile: $('verify-secure-profile').checked,
+          }),
+        });
+        toast('Verification settings saved (restart for Online Mode changes)', 'success');
+        await refreshServers();
+        await loadPlayers(srv.id);
+      } catch (err) {
+        toast(err.message, 'error');
+      }
+    });
+
+    $('form-whitelist-add').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const input = $('input-whitelist-name');
+      await runPlayerAction('whitelist-add', input.value.trim(), '');
+      input.value = '';
+    });
+    $('form-op-add').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const input = $('input-op-name');
+      await runPlayerAction('op', input.value.trim(), '');
+      input.value = '';
+    });
+    $('form-ban-add').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const nameIn = $('input-ban-name');
+      const reasonIn = $('input-ban-reason');
+      await runPlayerAction('ban', nameIn.value.trim(), reasonIn.value.trim());
+      nameIn.value = '';
+      reasonIn.value = '';
     });
 
     // Properties save
@@ -790,16 +1273,22 @@
       const srv = getSelectedServer();
       if (!srv) return;
       $('delete-server-name').textContent = srv.name;
+      $('delete-server-size').textContent = formatBytes(srv.dirSizeBytes);
+      $('delete-server-path').textContent = srv.dir;
+      const isBusy = srv.status === 'running' || srv.status === 'starting' || srv.status === 'stopping';
+      $('delete-force-row').classList.toggle('hidden', !isBusy);
+      $('chk-delete-force').checked = true;
       $('modal-delete').showModal();
     });
 
     $('btn-confirm-delete').addEventListener('click', async () => {
       const srv = getSelectedServer();
       if (!srv) return;
+      const force = $('chk-delete-force').checked;
       try {
-        await api(`/api/servers/${encodeURIComponent(srv.id)}`, { method: 'DELETE' });
+        const res = await api(`/api/servers/${encodeURIComponent(srv.id)}?force=${force}`, { method: 'DELETE' });
         $('modal-delete').close();
-        toast(`Deleted "${srv.name}"`, 'success');
+        toast(`Deleted "${srv.name}" and freed ${formatBytes(res.freedBytes)}`, 'success');
         state.selectedId = null;
         await refreshServers();
       } catch (err) {
@@ -812,7 +1301,11 @@
     bindEvents();
     await loadInfo();
     await refreshServers();
-    state.refreshTimer = setInterval(refreshServers, 1500);
+    await pollNotifications(true);
+    state.refreshTimer = setInterval(() => {
+      refreshServers();
+      pollNotifications(false);
+    }, 1500);
   }
 
   init();
