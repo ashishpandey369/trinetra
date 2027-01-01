@@ -182,6 +182,16 @@
             </div>
           </div>
 
+          <div id="banner-auth-error" class="banner banner-warning hidden" role="alert">
+            <div class="banner-content">
+              <div>
+                <strong>Unable to verify username ("Encrypting…" disconnect)</strong>
+                <p id="auth-error-text">If you are joining from TLauncher or an offline launcher, switch to Offline Mode and restart.</p>
+              </div>
+              <button type="button" id="btn-fix-auth" class="btn btn-warning btn-sm">Switch to Offline Mode &amp; Restart</button>
+            </div>
+          </div>
+
           <div id="banner-error" class="banner banner-error hidden" role="alert">
             <div class="banner-content">
               <span id="error-text"></span>
@@ -286,7 +296,10 @@
                     <h2>Player Verification Settings</h2>
                     <p>Control how Minecraft verifies accounts before letting them join.</p>
                   </div>
-                  <button type="button" id="btn-save-verification" class="btn btn-primary btn-sm">Save Access Rules</button>
+                  <div class="inline-actions-row">
+                    <button type="button" id="btn-save-verification" class="btn btn-secondary btn-sm">Save Rules</button>
+                    <button type="button" id="btn-save-restart-verification" class="btn btn-primary btn-sm">Save &amp; Restart Server</button>
+                  </div>
                 </div>
 
                 <div class="verify-toggles">
@@ -755,6 +768,26 @@
           <span>Server MOTD (shown in multiplayer list)</span>
           <input type="text" id="create-motd" placeholder="Hosted locally with MineHost">
         </label>
+
+        <fieldset class="field">
+          <legend>Account Mode (Who Can Join?)</legend>
+          <div class="auto-mode-switch">
+            <label class="type-option">
+              <input type="radio" name="create-online-mode" value="true" checked>
+              <div class="type-card">
+                <strong>Official Minecraft Accounts</strong>
+                <span>Mojang/Microsoft verified (online-mode=true).</span>
+              </div>
+            </label>
+            <label class="type-option">
+              <input type="radio" name="create-online-mode" value="false">
+              <div class="type-card">
+                <strong>TLauncher / Offline Mode</strong>
+                <span>Fixes "Unable to verify username" (online-mode=false).</span>
+              </div>
+            </label>
+          </div>
+        </fieldset>
 
         <label class="eula-check">
           <input type="checkbox" id="create-eula" checked>

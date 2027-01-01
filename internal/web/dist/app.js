@@ -347,6 +347,10 @@
     }
 
     $('banner-eula').classList.toggle('hidden', srv.eulaAccepted || isInstalling);
+    $('banner-auth-error').classList.toggle('hidden', !srv.authErrorHint);
+    if (srv.authErrorHint) {
+      $('auth-error-text').textContent = srv.authErrorHint;
+    }
     $('banner-error').classList.toggle('hidden', !srv.errorMessage);
     if (srv.errorMessage) {
       $('error-text').textContent = srv.errorMessage;
@@ -1489,6 +1493,7 @@
         port: Number($('create-port').value) || 25565,
         memoryMB: Number($('create-mem-range').value) || 2048,
         motd: $('create-motd').value.trim(),
+        onlineMode: document.querySelector('input[name="create-online-mode"]:checked')?.value !== 'false',
         eulaAccepted: $('create-eula').checked,
       };
       $('btn-create-submit').disabled = true;
@@ -1532,6 +1537,7 @@
     $('btn-restart').addEventListener('click', () => serverAction('restart', 'Restarting server…'));
     $('btn-kill').addEventListener('click', () => serverAction('kill', 'Sent force kill signal'));
     $('btn-accept-eula').addEventListener('click', () => serverAction('eula', 'Minecraft EULA accepted'));
+    $('btn-fix-auth').addEventListener('click', () => serverAction('fix-auth', 'Switching to Offline Mode and restarting…'));
     $('btn-open-folder').addEventListener('click', () => serverAction('open-folder', 'Opened server folder'));
 
     $('btn-copy-local').addEventListener('click', () => {
@@ -1602,9 +1608,12 @@
     // Players & Verification events
     $('verify-online-mode').addEventListener('change', (e) => {
       $('verify-offline-warning').classList.toggle('hidden', e.target.checked);
+      if (!e.target.checked) {
+        $('verify-secure-profile').checked = false;
+      }
     });
 
-    $('btn-save-verification').addEventListener('click', async () => {
+    const saveVerification = async (restart) => {
       const srv = getSelectedServer();
       if (!srv) return;
       try {
@@ -1614,15 +1623,19 @@
             onlineMode: $('verify-online-mode').checked,
             whitelistEnabled: $('verify-whitelist').checked,
             enforceSecureProfile: $('verify-secure-profile').checked,
+            restart,
           }),
         });
-        toast('Verification settings saved (restart for Online Mode changes)', 'success');
+        toast(restart ? 'Saved access rules and restarting server…' : 'Saved access rules (restart for Online Mode changes)', 'success');
         await refreshServers();
         await loadPlayers(srv.id);
       } catch (err) {
         toast(err.message, 'error');
       }
-    });
+    };
+
+    $('btn-save-verification').addEventListener('click', () => saveVerification(false));
+    $('btn-save-restart-verification').addEventListener('click', () => saveVerification(true));
 
     $('btn-refresh-players').addEventListener('click', () => {
       const srv = getSelectedServer();
