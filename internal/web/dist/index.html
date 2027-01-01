@@ -144,6 +144,9 @@
                 <button type="button" id="btn-check-public-ip" class="copy-chip" title="Check your public IP for internet play">
                   <span id="public-ip-label">Public IP</span>
                 </button>
+                <button type="button" id="btn-internet-play" class="copy-chip" title="Open port via UPnP or start a playit.gg tunnel">
+                  Internet Play
+                </button>
                 <button type="button" id="btn-open-folder" class="copy-chip" title="Open server folder">
                   Open Folder
                 </button>
@@ -423,6 +426,70 @@
       </main>
     </div>
   </div>
+
+  <!-- Easy Internet Play Modal (UPnP / playit.gg / Firewall) -->
+  <dialog id="modal-internet" class="modal modal-lg" aria-labelledby="internet-title">
+    <div class="modal-card">
+      <div class="modal-header">
+        <div>
+          <h2 id="internet-title">Easy Internet Play</h2>
+          <p class="modal-subtitle">Share your server with friends outside your Wi-Fi using UPnP router forwarding or a playit.gg tunnel.</p>
+        </div>
+        <button type="button" class="icon-close" data-close-modal="modal-internet" aria-label="Close">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div class="settings-section-box">
+          <div class="update-head">
+            <div>
+              <h3>Option 1: Auto Port Forward (UPnP)</h3>
+              <p class="muted-text">Automatically asks your home router to forward TCP port <code id="upnp-port-label">25565</code> to this PC.</p>
+            </div>
+            <div class="inline-actions-row">
+              <button type="button" id="btn-upnp-open" class="btn btn-primary btn-sm">Open Port (UPnP)</button>
+              <button type="button" id="btn-upnp-close" class="btn btn-secondary btn-sm hidden">Close Port</button>
+            </div>
+          </div>
+          <div id="upnp-status-line" class="update-status-line">Not mapped yet.</div>
+        </div>
+
+        <div class="settings-section-box">
+          <div class="update-head">
+            <div>
+              <h3>Option 2: playit.gg Tunnel (Works Behind CGNAT)</h3>
+              <p class="muted-text">Creates a free public <code>.joinmc.link</code> address without touching your router settings.</p>
+            </div>
+            <div class="inline-actions-row">
+              <button type="button" id="btn-playit-install" class="btn btn-secondary btn-sm">Install playit.gg</button>
+              <button type="button" id="btn-playit-start" class="btn btn-primary btn-sm hidden">Start Tunnel</button>
+              <button type="button" id="btn-playit-stop" class="btn btn-danger btn-sm hidden">Stop Tunnel</button>
+            </div>
+          </div>
+          <div id="playit-status-line" class="update-status-line">Checking playit.gg agent…</div>
+          <div id="playit-claim-row" class="hidden">
+            <a id="playit-claim-link" href="#" target="_blank" rel="noopener noreferrer" class="btn btn-warning btn-sm">Open Claim Link in Browser</a>
+          </div>
+          <div id="playit-addr-row" class="hidden">
+            <button type="button" id="btn-copy-playit" class="copy-chip">
+              <span class="copy-label">Public Tunnel:</span>
+              <code id="playit-addr-text"></code>
+            </button>
+          </div>
+        </div>
+
+        <div class="settings-section-box">
+          <h3>Firewall Rule Helper</h3>
+          <p class="muted-text">If friends on LAN or Internet cannot connect, allow the server port through your OS firewall:</p>
+          <div class="info-kv-list">
+            <div><span class="kv-key">Windows</span><code id="fw-windows-cmd"></code></div>
+            <div><span class="kv-key">Linux (ufw)</span><code id="fw-linux-cmd"></code></div>
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" data-close-modal="modal-internet">Done</button>
+      </div>
+    </div>
+  </dialog>
 
   <!-- App Settings Modal (Version / Auto-Update / Auto Launch / Shortcut) -->
   <dialog id="modal-app-settings" class="modal modal-lg" aria-labelledby="app-settings-title">

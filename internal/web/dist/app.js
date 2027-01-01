@@ -20,6 +20,7 @@
     updateStatus: null,
     updatePollTimer: null,
     relaunching: false,
+    internetPollTimer: null,
   };
 
   const PROPERTY_DEFS = [
@@ -1053,6 +1054,80 @@
     }
   }
 
+  // --- Easy Internet Play (UPnP / playit.gg) ---
+  async function openInternetModal() {
+    const srv = getSelectedServer();
+    const port = srv ? srv.port : 25565;
+    $('upnp-port-label').textContent = String(port);
+    $('fw-windows-cmd').textContent = `netsh advfirewall firewall add rule name="Minecraft ${port}" dir=in action=allow protocol=TCP localport=${port}`;
+    $('fw-linux-cmd').textContent = `sudo ufw allow ${port}/tcp`;
+    $('modal-internet').showModal();
+    await refreshInternetStatus();
+    if (state.internetPollTimer) clearInterval(state.internetPollTimer);
+    state.internetPollTimer = setInterval(() => {
+      if ($('modal-internet').open) {
+        refreshInternetStatus();
+      } else {
+        clearInterval(state.internetPollTimer);
+        state.internetPollTimer = null;
+      }
+    }, 2000);
+  }
+
+  async function refreshInternetStatus() {
+    try {
+      const data = await api('/api/internet/status');
+      const u = data.upnp || {};
+      const pl = data.playit || {};
+
+      const uLine = $('upnp-status-line');
+      uLine.className = 'update-status-line';
+      $('btn-upnp-close').classList.toggle('hidden', !u.mapped);
+      if (u.mapped) {
+        uLine.classList.add('available');
+        uLine.textContent = u.address
+          ? `UPnP active: friends can join ${u.address} (Gateway ${u.gateway || ''})`
+          : `UPnP port ${u.port} forwarded on ${u.gateway || 'router'}`;
+      } else if (u.lastError) {
+        uLine.classList.add('error');
+        uLine.textContent = u.lastError;
+      } else {
+        uLine.textContent = 'Not mapped yet. Click "Open Port (UPnP)" to try automatic router forwarding.';
+      }
+
+      const pLine = $('playit-status-line');
+      pLine.className = 'update-status-line';
+      $('btn-playit-install').classList.toggle('hidden', Boolean(pl.installed));
+      $('btn-playit-install').disabled = Boolean(pl.installing);
+      $('btn-playit-install').textContent = pl.installing ? 'Downloading…' : 'Install playit.gg';
+      $('btn-playit-start').classList.toggle('hidden', !pl.installed || Boolean(pl.running));
+      $('btn-playit-stop').classList.toggle('hidden', !pl.running);
+
+      if (pl.lastError) {
+        pLine.classList.add('error');
+        pLine.textContent = pl.lastError;
+      } else if (pl.publicAddr) {
+        pLine.classList.add('available');
+        pLine.textContent = `Tunnel live! Share ${pl.publicAddr} with friends.`;
+      } else if (pl.running) {
+        pLine.textContent = pl.claimUrl
+          ? 'Open the claim link below to finish linking this agent to your playit.gg account.'
+          : 'playit.gg agent is running… waiting for tunnel address.';
+      } else if (pl.installing) {
+        pLine.textContent = 'Downloading official playit-agent binary from GitHub…';
+      } else if (pl.installed) {
+        pLine.textContent = `Installed at ${pl.binaryPath}. Click "Start Tunnel" to go online.`;
+      } else {
+        pLine.textContent = 'Not installed yet. Click "Install playit.gg" to download the official agent automatically.';
+      }
+
+      $('playit-claim-row').classList.toggle('hidden', !pl.claimUrl);
+      if (pl.claimUrl) $('playit-claim-link').href = pl.claimUrl;
+      $('playit-addr-row').classList.toggle('hidden', !pl.publicAddr);
+      if (pl.publicAddr) $('playit-addr-text').textContent = pl.publicAddr;
+    } catch (_) {}
+  }
+
   // --- App Settings & GitHub Self-Updater ---
   function renderUpdateStatus(st) {
     if (!st) return;
@@ -1243,6 +1318,55 @@
 
     $('btn-auto-launch').addEventListener('click', openAutoLaunchModal);
     $('btn-srv-autolaunch').addEventListener('click', openAutoLaunchModal);
+    $('btn-internet-play').addEventListener('click', openInternetModal);
+    $('btn-upnp-open').addEventListener('click', async () => {
+      const srv = getSelectedServer();
+      const port = srv ? srv.port : 25565;
+      try {
+        await api('/api/internet/upnp/open', {
+          method: 'POST',
+          body: JSON.stringify({ port, name: srv ? `MineHost - ${srv.name}` : 'MineHost' }),
+        });
+        toast(`UPnP opened TCP port ${port}!`, 'success');
+      } catch (err) {
+        toast(err.message, 'error');
+      }
+      refreshInternetStatus();
+    });
+    $('btn-upnp-close').addEventListener('click', async () => {
+      const srv = getSelectedServer();
+      await api('/api/internet/upnp/close', {
+        method: 'POST',
+        body: JSON.stringify({ port: srv ? srv.port : 25565 }),
+      }).catch((e) => toast(e.message, 'error'));
+      refreshInternetStatus();
+    });
+    $('btn-playit-install').addEventListener('click', async () => {
+      try {
+        await api('/api/internet/playit/install', { method: 'POST' });
+        toast('Downloading playit.gg agent…');
+      } catch (err) {
+        toast(err.message, 'error');
+      }
+      refreshInternetStatus();
+    });
+    $('btn-playit-start').addEventListener('click', async () => {
+      try {
+        await api('/api/internet/playit/start', { method: 'POST' });
+        toast('Started playit.gg tunnel!', 'success');
+      } catch (err) {
+        toast(err.message, 'error');
+      }
+      refreshInternetStatus();
+    });
+    $('btn-playit-stop').addEventListener('click', async () => {
+      await api('/api/internet/playit/stop', { method: 'POST' }).catch(() => {});
+      toast('Stopped playit.gg tunnel');
+      refreshInternetStatus();
+    });
+    $('btn-copy-playit').addEventListener('click', () => {
+      copyText($('playit-addr-text').textContent, 'playit.gg address');
+    });
     $('btn-notifications').addEventListener('click', openNotificationsModal);
 
     $('btn-enable-browser-notif').addEventListener('click', async () => {
