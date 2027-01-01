@@ -1746,6 +1746,68 @@ input:focus, select:focus, textarea:focus, button:focus-visible {
   color: var(--text);
 }
 
+/* First-Run Feature Tour & What's New Modal */
+.tour-kicker {
+  display: block;
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: #6ee7b7;
+  margin-bottom: 2px;
+}
+
+.tour-feature-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 700;
+  background: rgba(82, 183, 136, 0.16);
+  border: 1px solid rgba(82, 183, 136, 0.45);
+  color: #a7f3d0;
+  align-self: flex-start;
+}
+
+.tour-description {
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 1.5;
+  color: var(--text);
+}
+
+.tour-bullets {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--text-muted);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.tour-dots {
+  display: flex;
+  justify-content: center;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.tour-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.18);
+  transition: transform 0.15s, background 0.15s;
+}
+
+.tour-dot.active {
+  background: #52b788;
+  transform: scale(1.25);
+}
+
 .btn:disabled {
   opacity: 0.5;
   cursor: not-allowed;

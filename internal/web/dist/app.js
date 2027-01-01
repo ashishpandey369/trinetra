@@ -1690,6 +1690,181 @@
     }
   }
 
+  // --- First-Run Feature Tour & What's New Update Walkthrough ---
+  const FULL_FEATURE_TOUR = [
+    {
+      version: '1.0.0',
+      badge: '1. Create & Host Servers',
+      title: 'Host Vanilla, Paper & Fabric in Minutes',
+      description: 'Click "New Server" to download the server JAR and exact Eclipse Temurin Java runtime automatically — zero manual setup.',
+      bullets: [
+        'Supports Official Minecraft and TLauncher (Offline Mode).',
+        'Auto-imports existing singleplayer worlds from your laptop without deleting the originals.',
+        'Uploads any image as your 64×64 server-icon.png in Settings.',
+      ],
+      onEnter: () => {},
+    },
+    {
+      version: '1.1.0',
+      badge: '2. Auto Launch',
+      title: 'Start Server Automatically With TLauncher',
+      description: 'Link TLauncher (or any app on your laptop) so opening the game starts your server automatically — and closing it saves & pushes your world.',
+      bullets: [
+        'Launch by App: detects TLauncher (even inside javaw.exe) & Store apps.',
+        'Launch by Address: wakes your server when Minecraft connects.',
+        'Includes one-click "Launch Both" and desktop notifications.',
+      ],
+      onEnter: () => {},
+    },
+    {
+      version: '1.3.0',
+      badge: '3. Players, Verification & Live Stats',
+      title: 'Manage Players, Admins & Live Performance',
+      description: 'See CPU, RAM, uptime, TPS, and every currently online player right in the server header and Players & Verify tab.',
+      bullets: [
+        '1-click Whitelist, Grant OP (Admin), Kick, and Ban controls.',
+        '1-click "Switch to Offline Mode & Restart" banner for TLauncher auth errors.',
+        'Full console search, Errors/Warn filter, and Download Log button.',
+      ],
+      onEnter: () => { if (state.selectedId) switchTab('players'); },
+    },
+    {
+      version: '1.5.3',
+      badge: '4. Cloud Sync & Friend Invites',
+      title: '1-Click Friend Invites & Host Hand-Off',
+      description: 'Connect free 10 GB Koofr WebDAV once (with built-in "Create Account" & "Check Cloud Connection" buttons) so friends can host when your laptop is off.',
+      bullets: [
+        'Generate 1-click Invite Codes (optional PIN lock) — friends paste once, zero manual typing!',
+        'See Online Friends & promote anyone to Admin or Co-Host from the live roster.',
+        'Eye show/hide toggle on every password, token, and PIN input.',
+      ],
+      onEnter: () => { if (state.selectedId) switchTab('sync'); },
+    },
+    {
+      version: '1.6.0',
+      badge: '5. Power-Cut Safety & Snapshots',
+      title: '1-Minute Auto-Save & 1-Click Restore',
+      description: 'MineHost automatically flushes your world every 1 minute and keeps rotating crash-recovery snapshots right on disk.',
+      bullets: [
+        'Settings shows World Folder link, Auto-Saves link, and live Last Saved time.',
+        'Choose cloud backup frequency based on your map size for lag-free play.',
+        'Live progress bar & "Close Anyway" warning popup when exiting the game.',
+      ],
+      onEnter: () => { if (state.selectedId) switchTab('settings'); },
+    },
+    {
+      version: '1.6.4',
+      badge: '6. Go Online (Play Anywhere)',
+      title: '1-Click Red/Green Go Online Button',
+      description: 'Let friends join from any Wi-Fi, hotspot, or city with zero router login using the built-in playit.gg tunnel.',
+      bullets: [
+        'RED "Go Online" button opens a popup with a single Start button.',
+        'Turns GREEN when live with a "Copy Joining Details" button right beside it.',
+        'Includes exact friend join steps and a red "Go Offline" button at the bottom.',
+      ],
+      onEnter: () => {},
+    },
+    {
+      version: '1.6.5',
+      badge: '7. Smooth Self-Updates & Tours',
+      title: 'Always Up to Date',
+      description: 'Click your version badge in Settings anytime to download, verify SHA-256, install, and relaunch on the exact same port — with your Desktop icon kept fresh.',
+      bullets: [
+        'Every future update shows you only what is new.',
+        'Replay this tour anytime from Settings → App Tour & What\'s New.',
+      ],
+      onEnter: () => {},
+    },
+  ];
+
+  function compareSemver(a, b) {
+    const pa = String(a || '0').replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
+    const pb = String(b || '0').replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
+    const len = Math.max(pa.length, pb.length);
+    for (let i = 0; i < len; i++) {
+      const da = pa[i] || 0;
+      const db = pb[i] || 0;
+      if (da > db) return 1;
+      if (da < db) return -1;
+    }
+    return 0;
+  }
+
+  let tourSteps = [];
+  let tourIndex = 0;
+
+  function renderTourStep() {
+    const step = tourSteps[tourIndex];
+    if (!step) return;
+    $('tour-step-counter').textContent = `${tourIndex + 1} / ${tourSteps.length}`;
+    $('tour-badge').textContent = step.badge;
+    $('tour-title').textContent = step.title;
+    $('tour-description').textContent = step.description;
+
+    const ul = $('tour-bullets');
+    ul.replaceChildren();
+    for (const line of step.bullets || []) {
+      const li = document.createElement('li');
+      li.textContent = line;
+      ul.appendChild(li);
+    }
+
+    const dots = $('tour-dots');
+    dots.replaceChildren();
+    for (let i = 0; i < tourSteps.length; i++) {
+      const d = document.createElement('span');
+      d.className = `tour-dot${i === tourIndex ? ' active' : ''}`;
+      dots.appendChild(d);
+    }
+
+    $('btn-tour-ok').textContent = tourIndex >= tourSteps.length - 1 ? 'Finish' : 'OK';
+    if (typeof step.onEnter === 'function') {
+      try { step.onEnter(); } catch (_) {}
+    }
+  }
+
+  function finishTour() {
+    try {
+      if (state.appVersion) {
+        localStorage.setItem('minehost.seenVersion', state.appVersion);
+      }
+    } catch (_) {}
+    const modal = $('modal-tour');
+    if (modal?.open) modal.close();
+    if (state.selectedId) {
+      switchTab('console');
+    }
+  }
+
+  function openTour(steps, kicker) {
+    if (!steps || steps.length === 0) return;
+    tourSteps = steps;
+    tourIndex = 0;
+    $('tour-kicker').textContent = kicker;
+    renderTourStep();
+    const modal = $('modal-tour');
+    if (modal && !modal.open) modal.showModal();
+  }
+
+  function maybeShowTourOnBoot() {
+    const curVer = state.appVersion || '';
+    if (!curVer) return;
+    let seen = '';
+    try { seen = localStorage.getItem('minehost.seenVersion') || ''; } catch (_) {}
+    if (!seen) {
+      // Fresh install: walk through all features!
+      openTour(FULL_FEATURE_TOUR, `Welcome to MineHost v${curVer}`);
+    } else if (compareSemver(curVer, seen) > 0) {
+      // Updated to a newer version: show only newly added features!
+      const newer = FULL_FEATURE_TOUR.filter((s) => compareSemver(s.version, seen) > 0);
+      if (newer.length > 0) {
+        openTour(newer, `What's New in v${curVer}`);
+      } else {
+        try { localStorage.setItem('minehost.seenVersion', curVer); } catch (_) {}
+      }
+    }
+  }
+
   // --- 1-Click Go Online Modal ---
   function buildJoinDetailsText(srv, addr) {
     const name = srv ? srv.name : 'Minecraft Server';
@@ -2170,6 +2345,19 @@
       $('modal-app-settings').close();
       $('modal-java').showModal();
       refreshJavaModal();
+    });
+    $('btn-replay-tour').addEventListener('click', () => {
+      $('modal-app-settings').close();
+      openTour(FULL_FEATURE_TOUR, `MineHost v${state.appVersion || ''} Feature Tour`);
+    });
+    $('btn-tour-skip').addEventListener('click', finishTour);
+    $('btn-tour-ok').addEventListener('click', () => {
+      if (tourIndex >= tourSteps.length - 1) {
+        finishTour();
+      } else {
+        tourIndex++;
+        renderTourStep();
+      }
     });
     $('btn-settings-browser-notif').addEventListener('click', async () => {
       if (!('Notification' in window)) {
@@ -3085,6 +3273,7 @@
       }
     } catch (_) {}
     await pollNotifications(true);
+    setTimeout(maybeShowTourOnBoot, 350);
     let tickCount = 0;
     state.refreshTimer = setInterval(() => {
       if (document.hidden) return;

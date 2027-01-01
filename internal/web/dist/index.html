@@ -987,6 +987,7 @@
             <button type="button" id="btn-install-shortcut" class="btn btn-secondary btn-sm">Install Desktop Shortcut</button>
             <button type="button" id="btn-settings-browser-notif" class="btn btn-secondary btn-sm">Allow Browser Alerts</button>
             <button type="button" id="btn-settings-java" class="btn btn-secondary btn-sm">Manage Java Runtimes</button>
+            <button type="button" id="btn-replay-tour" class="btn btn-secondary btn-sm">App Tour &amp; What's New</button>
           </div>
         </div>
       </div>
@@ -1408,6 +1409,29 @@
       <div class="modal-footer">
         <button type="button" id="btn-cloud-push-close-anyway" class="btn btn-secondary">Close Anyway</button>
         <button type="button" id="btn-cloud-push-done" class="btn btn-primary hidden">Done — Safe to Close</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- First-Run Feature Tour & What's New Update Walkthrough -->
+  <dialog id="modal-tour" class="modal modal-sm" aria-labelledby="tour-title">
+    <div class="modal-card">
+      <div class="modal-header">
+        <div>
+          <span id="tour-kicker" class="tour-kicker">Welcome to MineHost</span>
+          <h2 id="tour-title">Feature Tour</h2>
+        </div>
+        <span id="tour-step-counter" class="count-pill tabular">1 / 1</span>
+      </div>
+      <div class="modal-body">
+        <div id="tour-badge" class="tour-feature-badge"></div>
+        <p id="tour-description" class="tour-description"></p>
+        <ul id="tour-bullets" class="tour-bullets"></ul>
+        <div id="tour-dots" class="tour-dots" aria-hidden="true"></div>
+      </div>
+      <div class="modal-footer" style="justify-content:space-between">
+        <button type="button" id="btn-tour-skip" class="btn btn-secondary">Skip</button>
+        <button type="button" id="btn-tour-ok" class="btn btn-primary">OK</button>
       </div>
     </div>
   </dialog>
