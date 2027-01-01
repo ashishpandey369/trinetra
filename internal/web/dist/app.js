@@ -243,6 +243,7 @@
   function selectServer(id) {
     if (state.selectedId === id) return;
     state.selectedId = id;
+    try { localStorage.setItem('minehost.selectedId', id || ''); } catch (_) {}
     renderSidebar();
     renderSelectedServer();
     if (state.activeTab === 'properties') {
@@ -424,6 +425,7 @@
 
   function switchTab(tabName) {
     state.activeTab = tabName;
+    try { localStorage.setItem('minehost.activeTab', tabName); } catch (_) {}
     for (const btn of document.querySelectorAll('.tab')) {
       const active = btn.dataset.tab === tabName;
       btn.classList.toggle('active', active);
@@ -1792,6 +1794,7 @@
         $('invite-join-form').reset();
         $('join-pull-now').checked = true;
         state.selectedId = res.server.id;
+        try { localStorage.setItem('minehost.selectedId', res.server.id); } catch (_) {}
         toast(`Joined "${res.server.name}" as ${(res.role || 'cohost').toUpperCase()}! Setting up automatically…`, 'success');
         await refreshServers();
         switchTab('sync');
@@ -2054,6 +2057,7 @@
         $('create-port').value = '25565';
         $('create-eula').checked = true;
         state.selectedId = created.id;
+        try { localStorage.setItem('minehost.selectedId', created.id); } catch (_) {}
         toast(`Creating "${created.name}"…`, 'success');
         await refreshServers();
         switchTab('console');
@@ -2440,6 +2444,7 @@
         $('modal-delete').close();
         toast(`Deleted "${srv.name}" and freed ${formatBytes(res.freedBytes)}`, 'success');
         state.selectedId = null;
+        try { localStorage.removeItem('minehost.selectedId'); } catch (_) {}
         await refreshServers();
       } catch (err) {
         toast(err.message, 'error');
@@ -2447,7 +2452,40 @@
     });
   }
 
+  function initPasswordToggles() {
+    const eyeSVG = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>';
+    const eyeOffSVG = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/><line x1="1" y1="1" x2="23" y2="23"/><path d="M14.12 14.12a3 3 0 1 1-4.24-4.24"/></svg>';
+    for (const input of document.querySelectorAll('input[type="password"]')) {
+      if (input.parentElement?.classList.contains('pw-wrap')) continue;
+      const wrap = document.createElement('div');
+      wrap.className = 'pw-wrap';
+      input.parentNode.insertBefore(wrap, input);
+      wrap.appendChild(input);
+
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'pw-toggle';
+      btn.title = 'Show password';
+      btn.setAttribute('aria-label', 'Show password');
+      btn.setAttribute('aria-pressed', 'false');
+      btn.innerHTML = eyeSVG;
+      btn.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const show = input.type === 'password';
+        input.type = show ? 'text' : 'password';
+        btn.innerHTML = show ? eyeOffSVG : eyeSVG;
+        btn.title = show ? 'Hide password' : 'Show password';
+        btn.setAttribute('aria-label', show ? 'Hide password' : 'Show password');
+        btn.setAttribute('aria-pressed', String(show));
+        input.focus();
+      });
+      wrap.appendChild(btn);
+    }
+  }
+
   async function init() {
+    initPasswordToggles();
     bindEvents();
     const params = new URLSearchParams(window.location.search);
     const updatedTo = params.get('updated');
@@ -2456,7 +2494,17 @@
       toast(`MineHost updated to v${updatedTo} and restarted smoothly!`, 'success');
       window.history.replaceState({}, '', window.location.pathname);
     }
+    try {
+      const savedId = localStorage.getItem('minehost.selectedId');
+      if (savedId) state.selectedId = savedId;
+    } catch (_) {}
     await refreshServers();
+    try {
+      const savedTab = localStorage.getItem('minehost.activeTab');
+      if (savedTab && state.selectedId && document.getElementById(`tab-${savedTab}`)) {
+        switchTab(savedTab);
+      }
+    } catch (_) {}
     await pollNotifications(true);
     let tickCount = 0;
     state.refreshTimer = setInterval(() => {

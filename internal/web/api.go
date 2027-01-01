@@ -628,10 +628,14 @@ func (h *Handler) handleServerUpdate(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid JSON body")
 		return
 	}
-	view, err := h.serverMgr.UpdateConfig(r.PathValue("id"), body.Name, body.MemoryMB, body.Port, body.ExtraJVMArgs)
+	id := r.PathValue("id")
+	view, err := h.serverMgr.UpdateConfig(id, body.Name, body.MemoryMB, body.Port, body.ExtraJVMArgs)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
+	}
+	if h.autoLaunchMgr != nil && view.Port > 0 {
+		h.autoLaunchMgr.SyncServerPort(id, view.Port)
 	}
 	writeJSON(w, http.StatusOK, view)
 }
@@ -736,9 +740,17 @@ func (h *Handler) handlePropertiesPut(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid JSON body")
 		return
 	}
-	if err := h.serverMgr.WriteProperties(r.PathValue("id"), body.Properties); err != nil {
+	id := r.PathValue("id")
+	if err := h.serverMgr.WriteProperties(id, body.Properties); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
+	}
+	if h.autoLaunchMgr != nil {
+		if ps, ok := body.Properties["server-port"]; ok {
+			if p, err := strconv.Atoi(strings.TrimSpace(ps)); err == nil && p >= 1024 && p <= 65535 {
+				h.autoLaunchMgr.SyncServerPort(id, p)
+			}
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "saved"})
 }

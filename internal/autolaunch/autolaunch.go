@@ -346,6 +346,47 @@ func (m *Manager) RemoveByServer(serverID string) {
 	m.mu.Unlock()
 }
 
+// SyncServerPort updates any address auto-launch rules bound to serverID when its port changes
+// and restarts affected listeners so wake-on-join stays pointed at the active port.
+func (m *Manager) SyncServerPort(serverID string, newPort int) {
+	if newPort < 1024 || newPort > 65535 {
+		return
+	}
+	m.mu.Lock()
+	changed := false
+	for i := range m.rules {
+		r := &m.rules[i]
+		if r.ServerID != serverID || r.Mode != ModeAddress {
+			continue
+		}
+		host := r.Address
+		if idx := strings.LastIndex(host, ":"); idx > 0 && !strings.Contains(host[idx:], "]") {
+			host = host[:idx]
+		}
+		bind, display, _, err := NormalizeListenAddress(fmt.Sprintf("%s:%d", host, newPort), newPort)
+		if err != nil {
+			continue
+		}
+		if r.BindAddr != bind || r.Address != display {
+			r.BindAddr = bind
+			r.Address = display
+			r.LastError = ""
+			changed = true
+			if l, ok := m.listeners[r.ID]; ok {
+				l.stop()
+				delete(m.listeners, r.ID)
+			}
+		}
+	}
+	if changed {
+		_ = m.saveLocked()
+	}
+	m.mu.Unlock()
+	if changed {
+		m.reconcileListeners()
+	}
+}
+
 // LaunchBoth starts the linked app (e.g., TLauncher or WhatsApp) AND its Minecraft server at the same time.
 func (m *Manager) LaunchBoth(id string) error {
 	m.mu.Lock()

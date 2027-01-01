@@ -963,6 +963,36 @@ func (m *Manager) heartbeat(ctx context.Context, serverID string, forceWrite boo
 		lock.UpdatedAt = nowStr
 	}
 
+	// Best-effort re-read merge to avoid clobbering a concurrent friend heartbeat or role update.
+	if latest, lErr := prov.ReadLock(ctx); lErr == nil && latest != nil {
+		if latest.Revision > lock.Revision {
+			lock.Revision = latest.Revision
+			lock.SizeBytes = latest.SizeBytes
+		}
+		if latest.Status == "active" && latest.MachineID != machineID && !running {
+			lock.Status = latest.Status
+			lock.MachineID = latest.MachineID
+			lock.HostName = latest.HostName
+			lock.JoinAddress = latest.JoinAddress
+		}
+		for id, peer := range latest.Members {
+			if id == machineID {
+				// Always honor owner's latest role for ourselves.
+				if peer.Role != "" && lock.OwnerMachineID != machineID {
+					myRole = peer.Role
+					me := lock.Members[machineID]
+					me.Role = myRole
+					lock.Members[machineID] = me
+				}
+				continue
+			}
+			cur, exists := lock.Members[id]
+			if !exists || peer.LastSeenAt >= cur.LastSeenAt {
+				lock.Members[id] = peer
+			}
+		}
+	}
+
 	if err := prov.WriteLock(ctx, *lock); err != nil {
 		return recordErr(err)
 	}
