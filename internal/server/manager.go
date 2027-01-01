@@ -55,6 +55,10 @@ type Config struct {
 type View struct {
 	Config
 	Dir              string   `json:"dir"`
+	WorldDir         string   `json:"worldDir"`
+	SnapshotsDir     string   `json:"snapshotsDir"`
+	SnapshotCount    int      `json:"snapshotCount"`
+	LastSavedAt      *string  `json:"lastSavedAt,omitempty"`
 	DirSizeBytes     int64    `json:"dirSizeBytes"`
 	Status           Status   `json:"status"`
 	PID              int      `json:"pid,omitempty"`
@@ -96,6 +100,7 @@ type managedServer struct {
 	errorMessage  string
 	authErrorHint string
 	startedAt     *time.Time
+	lastSavedAt   *time.Time
 	cmd           *exec.Cmd
 	stdin         io.WriteCloser
 	console       *ConsoleBuffer
@@ -225,16 +230,32 @@ func (m *Manager) buildViewLocked(ms *managedServer, localIPs []string) View {
 		port = 25565
 	}
 	v := View{
-		Config:       ms.cfg,
-		Dir:          ms.dir,
-		Status:       ms.status,
-		SetupPhase:   ms.setupPhase,
-		SetupBytes:   ms.setupBytes,
-		SetupTotal:   ms.setupTotal,
-		ErrorMessage: ms.errorMessage,
+		Config:        ms.cfg,
+		Dir:           ms.dir,
+		WorldDir:      filepath.Join(ms.dir, "world"),
+		SnapshotsDir:  filepath.Join(ms.dir, ".minehost-autosaves"),
+		Status:        ms.status,
+		SetupPhase:    ms.setupPhase,
+		SetupBytes:    ms.setupBytes,
+		SetupTotal:    ms.setupTotal,
+		ErrorMessage:  ms.errorMessage,
 		LocalIPs:      localIPs,
 		JoinLocal:     fmt.Sprintf("localhost:%d", port),
 		AuthErrorHint: ms.authErrorHint,
+	}
+	if entries, err := os.ReadDir(v.SnapshotsDir); err == nil {
+		for _, e := range entries {
+			if !e.IsDir() && strings.HasSuffix(strings.ToLower(e.Name()), ".zip") {
+				v.SnapshotCount++
+			}
+		}
+	}
+	if ms.lastSavedAt != nil {
+		ls := ms.lastSavedAt.Format(time.RFC3339)
+		v.LastSavedAt = &ls
+	} else if st, err := os.Stat(filepath.Join(v.WorldDir, "level.dat")); err == nil {
+		ls := st.ModTime().UTC().Format(time.RFC3339)
+		v.LastSavedAt = &ls
 	}
 	if len(localIPs) > 0 {
 		v.JoinLAN = fmt.Sprintf("%s:%d", localIPs[0], port)
@@ -720,6 +741,12 @@ func (m *Manager) Start(id string) error {
 			if authAlert {
 				m.emitEvent("warn", "Unable to Verify Player", fmt.Sprintf("%s rejected a login (online-mode=true). Open MineHost to switch to Offline Mode if using TLauncher.", srvName), srvID)
 			}
+			if strings.Contains(line, "Saved the game") || strings.Contains(line, "Saved the world") {
+				now := time.Now().UTC()
+				m.mu.Lock()
+				ms.lastSavedAt = &now
+				m.mu.Unlock()
+			}
 			if strings.Contains(line, "Done (") && strings.Contains(line, "! For help, type \"help\"") {
 				var notifyName, notifyID string
 				var notifyPort int
@@ -733,6 +760,19 @@ func (m *Manager) Start(id string) error {
 				m.mu.Unlock()
 				if notifyID != "" {
 					m.emitEvent("success", "Server is ONLINE", fmt.Sprintf("%s is ready at localhost:%d", notifyName, notifyPort), notifyID)
+					// Start 1-minute automatic world flush so a sudden power cut loses at most ~1 minute.
+					go func(id string, stop <-chan struct{}) {
+						t := time.NewTicker(1 * time.Minute)
+						defer t.Stop()
+						for {
+							select {
+							case <-stop:
+								return
+							case <-t.C:
+								_ = m.SendCommand(id, "save-all")
+							}
+						}
+					}(notifyID, doneCh)
 				}
 			}
 		}

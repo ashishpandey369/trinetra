@@ -41,12 +41,13 @@ type Config struct {
 	OwnerMachineID     string       `json:"ownerMachineId,omitempty"`
 	LocalRole          MemberRole   `json:"localRole,omitempty"`
 	IncludeAddons      bool         `json:"includeAddons"`
-	AutoPullOnAppOpen  bool         `json:"autoPullOnAppOpen"`
-	AutoPushOnAppClose bool         `json:"autoPushOnAppClose"`
-	StopOnlyIfEmpty    bool         `json:"stopOnlyIfEmpty"`
-	LocalRevision      int          `json:"localRevision"`
-	LastSyncAt         string       `json:"lastSyncAt,omitempty"`
-	LastError          string       `json:"lastError,omitempty"`
+	AutoPullOnAppOpen      bool         `json:"autoPullOnAppOpen"`
+	AutoPushOnAppClose     bool         `json:"autoPushOnAppClose"`
+	StopOnlyIfEmpty        bool         `json:"stopOnlyIfEmpty"`
+	CloudBackupIntervalMin int          `json:"cloudBackupIntervalMin,omitempty"` // 0=off, 1/5/10/15/30
+	LocalRevision          int          `json:"localRevision"`
+	LastSyncAt             string       `json:"lastSyncAt,omitempty"`
+	LastError              string       `json:"lastError,omitempty"`
 }
 
 // View hides secrets when returning sync config to the UI and includes remote lock metadata.
@@ -56,6 +57,7 @@ type View struct {
 	HasGitHubToken bool         `json:"hasGithubToken"`
 	MachineID      string       `json:"machineId"`
 	IsOwner        bool         `json:"isOwner"`
+	StaleHost      bool         `json:"staleHost,omitempty"`
 	Members        []MemberInfo `json:"members,omitempty"`
 	RemoteLock     *LockInfo    `json:"remoteLock,omitempty"`
 	RemoteError    string       `json:"remoteError,omitempty"`
@@ -162,10 +164,32 @@ func (m *Manager) saveLocked() error {
 		return err
 	}
 	tmp := m.stateFile + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o644); err != nil {
+	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o644)
+	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, m.stateFile)
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := os.Rename(tmp, m.stateFile); err != nil {
+		return err
+	}
+	if dir, err := os.Open(filepath.Dir(m.stateFile)); err == nil {
+		_ = dir.Sync()
+		_ = dir.Close()
+	}
+	return nil
 }
 
 // GetView returns sanitized sync config and optionally fetches remote active-host.json status.
@@ -233,6 +257,16 @@ func (m *Manager) GetView(ctx context.Context, serverID string, checkRemote bool
 					m.mu.Unlock()
 				}
 				v.Members = buildMemberList(lock, cfg.Provider)
+				if lock.Status == "active" && lock.MachineID != machineID {
+					stale := true
+					for _, mem := range v.Members {
+						if mem.MachineID == lock.MachineID && mem.Online {
+							stale = false
+							break
+						}
+					}
+					v.StaleHost = stale
+				}
 			}
 		}
 	}
@@ -478,11 +512,11 @@ func (m *Manager) ReleaseAndPush(ctx context.Context, serverID string, reason st
 	_ = m.saveLocked()
 	m.mu.Unlock()
 
-	msg := fmt.Sprintf("%s saved & pushed (Rev #%d, %.1f MB)", srvName, nextRev, float64(sizeBytes)/(1024*1024))
+	msg := fmt.Sprintf("%s saved & pushed (Rev #%d, %.1f MB) — safe to close or shut down now!", srvName, nextRev, float64(sizeBytes)/(1024*1024))
 	if reason != "" {
 		msg += " · " + reason
 	}
-	m.emit("success", "World Synced to Drive", msg, serverID)
+	m.emit("success", "World Synced to Cloud", msg, serverID)
 	return lock, nil
 }
 
@@ -668,10 +702,151 @@ func (m *Manager) AutoPushOnAppClose(serverID string) error {
 		m.emit("info", "World Push Skipped", "Friends are still playing on your server — leaving it running.", serverID)
 		return nil
 	}
+	m.emit("warn", "Saving & Pushing World…", "Do NOT shut down or sleep your laptop yet — uploading your latest world to the cloud.", serverID)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
 	_, err := m.ReleaseAndPush(ctx, serverID, "TLauncher closed")
 	return err
+}
+
+// CreateLocalSnapshot saves a rotating crash-recovery zip snapshot inside .minehost-autosaves/
+// (keeping the newest 5 snapshots).
+func (m *Manager) CreateLocalSnapshot(serverID string) (string, int64, error) {
+	dir := m.hooks.Dir(serverID)
+	if dir == "" {
+		return "", 0, fmt.Errorf("server %q not found", serverID)
+	}
+	m.mu.Lock()
+	cfg := m.store.Servers[serverID]
+	m.mu.Unlock()
+
+	snapDir := filepath.Join(dir, ".minehost-autosaves")
+	if err := os.MkdirAll(snapDir, 0o755); err != nil {
+		return "", 0, err
+	}
+	name := fmt.Sprintf("snapshot-%s.zip", time.Now().Format("20060102-150405"))
+	dest := filepath.Join(snapDir, name)
+	size, err := CreateBundleZip(dir, dest, cfg.IncludeAddons)
+	if err != nil {
+		return "", 0, err
+	}
+	// Keep only the 5 newest snapshots to protect disk space.
+	entries, err := os.ReadDir(snapDir)
+	if err == nil {
+		var zips []string
+		for _, e := range entries {
+			if !e.IsDir() && strings.HasSuffix(strings.ToLower(e.Name()), ".zip") {
+				zips = append(zips, e.Name())
+			}
+		}
+		sort.Strings(zips)
+		for len(zips) > 5 {
+			_ = os.Remove(filepath.Join(snapDir, zips[0]))
+			zips = zips[1:]
+		}
+	}
+	return dest, size, nil
+}
+
+// BackgroundCloudBackup zips and uploads the world while the server is still running (keeps lock active).
+func (m *Manager) BackgroundCloudBackup(ctx context.Context, serverID string) error {
+	m.mu.Lock()
+	cfg, ok := m.store.Servers[serverID]
+	if !ok || cfg.Provider == ProviderNone || cfg.Provider == "" || m.busy[serverID] != "" {
+		m.mu.Unlock()
+		return nil
+	}
+	m.busy[serverID] = "Auto-saving snapshot to cloud…"
+	machineID := m.store.MachineID
+	m.mu.Unlock()
+	defer m.clearBusy(serverID)
+
+	srvDir := m.hooks.Dir(serverID)
+	srvName, srvType, mcVer, exists := m.hooks.Meta(serverID)
+	if !exists || srvDir == "" {
+		return nil
+	}
+	prov, err := buildProvider(cfg)
+	if err != nil {
+		return err
+	}
+	snapPath, sizeBytes, err := m.CreateLocalSnapshot(serverID)
+	if err != nil {
+		return err
+	}
+	// Only upload from the active host (or when no lock exists) to avoid conflicting revisions.
+	remote, _ := prov.ReadLock(ctx)
+	if remote != nil && remote.Status == "active" && remote.MachineID != machineID {
+		return nil
+	}
+	nextRev := cfg.LocalRevision + 1
+	if remote != nil && remote.Revision >= nextRev {
+		nextRev = remote.Revision + 1
+	}
+	if err := prov.UploadBundle(ctx, snapPath); err != nil {
+		m.setErr(serverID, err)
+		return err
+	}
+	nowStr := time.Now().Format(time.RFC3339)
+	var members map[string]MemberInfo
+	ownerID := cfg.OwnerMachineID
+	if ownerID == "" {
+		ownerID = machineID
+	}
+	if remote != nil {
+		members = remote.Members
+		if remote.OwnerMachineID != "" {
+			ownerID = remote.OwnerMachineID
+		}
+	}
+	if members == nil {
+		members = make(map[string]MemberInfo)
+	}
+	joinAddr := ""
+	if m.hooks.JoinAddress != nil {
+		joinAddr = m.hooks.JoinAddress(serverID)
+	}
+	online := 0
+	if m.hooks.OnlineCount != nil {
+		online = m.hooks.OnlineCount(serverID)
+	}
+	members[machineID] = MemberInfo{
+		MachineID:         machineID,
+		HostName:          cfg.HostName,
+		MinecraftUsername: cfg.MinecraftUsername,
+		Role:              cfg.LocalRole,
+		LastSeenAt:        nowStr,
+		ServerRunning:     m.hooks.IsRunning(serverID),
+		JoinAddress:       joinAddr,
+		PlayersOnline:     online,
+	}
+	lock := LockInfo{
+		ServerName:     srvName,
+		ServerType:     srvType,
+		MCVersion:      mcVer,
+		HostName:       cfg.HostName,
+		MachineID:      machineID,
+		OwnerMachineID: ownerID,
+		Status:         "active",
+		Revision:       nextRev,
+		SizeBytes:      sizeBytes,
+		JoinAddress:    joinAddr,
+		UpdatedAt:      nowStr,
+		Members:        members,
+	}
+	if err := prov.WriteLock(ctx, lock); err != nil {
+		m.setErr(serverID, err)
+		return err
+	}
+	m.mu.Lock()
+	c := m.store.Servers[serverID]
+	c.LocalRevision = nextRev
+	c.LastSyncAt = nowStr
+	c.LastError = ""
+	m.store.Servers[serverID] = c
+	_ = m.saveLocked()
+	m.mu.Unlock()
+	return nil
 }
 
 // TestConnection verifies credentials & read/write access on the configured cloud provider.
@@ -1106,25 +1281,40 @@ func (m *Manager) StartHeartbeat() {
 	go func() {
 		ticker := time.NewTicker(1 * time.Second)
 		defer ticker.Stop()
+		lastAutoBackup := make(map[string]time.Time)
 		for {
 			select {
 			case <-stopCh:
 				return
 			case <-ticker.C:
 				m.mu.Lock()
-				ids := make([]string, 0, len(m.store.Servers))
+				type item struct {
+					id          string
+					intervalMin int
+				}
+				items := make([]item, 0, len(m.store.Servers))
 				for id, cfg := range m.store.Servers {
 					if cfg.Provider != ProviderNone && cfg.Provider != "" {
-						ids = append(ids, id)
+						items = append(items, item{id: id, intervalMin: cfg.CloudBackupIntervalMin})
 					}
 				}
 				m.mu.Unlock()
-				for _, id := range ids {
+				for _, it := range items {
 					go func(srvID string) {
 						ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 						defer cancel()
 						_ = m.heartbeat(ctx, srvID, false)
-					}(id)
+					}(it.id)
+					if it.intervalMin > 0 && m.hooks.IsRunning != nil && m.hooks.IsRunning(it.id) {
+						if time.Since(lastAutoBackup[it.id]) >= time.Duration(it.intervalMin)*time.Minute {
+							lastAutoBackup[it.id] = time.Now()
+							go func(srvID string) {
+								ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+								defer cancel()
+								_ = m.BackgroundCloudBackup(ctx, srvID)
+							}(it.id)
+						}
+					}
 				}
 			}
 		}

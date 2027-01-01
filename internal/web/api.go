@@ -141,6 +141,7 @@ func NewHandler(
 	h.mux.HandleFunc("POST /api/sync/test", h.handleSyncTestGlobal)
 	h.mux.HandleFunc("POST /api/servers/{id}/sync/invite", h.handleSyncInvite)
 	h.mux.HandleFunc("POST /api/servers/{id}/sync/heartbeat", h.handleSyncHeartbeat)
+	h.mux.HandleFunc("POST /api/servers/{id}/snapshot", h.handleServerSnapshot)
 	h.mux.HandleFunc("POST /api/servers/{id}/sync/members/{machineId}/role", h.handleSyncMemberRole)
 	h.mux.HandleFunc("GET /api/servers/{id}/sync/export", h.handleSyncExport)
 	h.mux.HandleFunc("POST /api/servers/{id}/sync/import", h.handleSyncImport)
@@ -716,11 +717,44 @@ func (h *Handler) handleServerOpenFolder(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusNotFound, err.Error())
 		return
 	}
-	if err := OpenFolder(view.Dir); err != nil {
+	targetDir := view.Dir
+	switch r.URL.Query().Get("target") {
+	case "world":
+		targetDir = view.WorldDir
+	case "autosaves":
+		targetDir = view.SnapshotsDir
+	}
+	_ = os.MkdirAll(targetDir, 0o755)
+	if err := OpenFolder(targetDir); err != nil {
 		writeError(w, http.StatusInternalServerError, fmt.Sprintf("open folder: %v", err))
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]string{"status": "opened", "dir": view.Dir})
+	writeJSON(w, http.StatusOK, map[string]string{"status": "opened", "dir": targetDir})
+}
+
+func (h *Handler) handleServerSnapshot(w http.ResponseWriter, r *http.Request) {
+	if h.syncMgr == nil {
+		writeError(w, http.StatusServiceUnavailable, "snapshot manager unavailable")
+		return
+	}
+	id := r.PathValue("id")
+	if h.serverMgr.IsRunning(id) {
+		_ = h.serverMgr.SendCommand(id, "save-all")
+		time.Sleep(800 * time.Millisecond)
+	}
+	path, size, err := h.syncMgr.CreateLocalSnapshot(id)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if h.notifier != nil {
+		h.notifier.Emit("success", "Snapshot Saved", fmt.Sprintf("Saved %s (%.1f MB) in .minehost-autosaves/", filepath.Base(path), float64(size)/(1024*1024)), id)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"file":      filepath.Base(path),
+		"path":      path,
+		"sizeBytes": size,
+	})
 }
 
 func (h *Handler) handlePropertiesGet(w http.ResponseWriter, r *http.Request) {
