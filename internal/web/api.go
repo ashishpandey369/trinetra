@@ -9,6 +9,8 @@ import (
 	"io/fs"
 	"net"
 	"net/http"
+	"os"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
@@ -25,6 +27,7 @@ import (
 	"minehost/internal/notify"
 	"minehost/internal/server"
 	"minehost/internal/updater"
+	"minehost/internal/worldsync"
 )
 
 //go:embed dist/*
@@ -50,6 +53,7 @@ type Handler struct {
 	updateMgr     *updater.Manager
 	upnpMgr       *network.UPnPManager
 	playitMgr     *network.PlayitManager
+	syncMgr       *worldsync.Manager
 	mux           *http.ServeMux
 
 	javaMu    sync.Mutex
@@ -67,6 +71,7 @@ func NewHandler(
 	updateMgr *updater.Manager,
 	upnpMgr *network.UPnPManager,
 	playitMgr *network.PlayitManager,
+	syncMgr *worldsync.Manager,
 ) (http.Handler, error) {
 	h := &Handler{
 		paths:         paths,
@@ -78,6 +83,7 @@ func NewHandler(
 		updateMgr:     updateMgr,
 		upnpMgr:       upnpMgr,
 		playitMgr:     playitMgr,
+		syncMgr:       syncMgr,
 		mux:           http.NewServeMux(),
 	}
 
@@ -127,6 +133,12 @@ func NewHandler(
 	h.mux.HandleFunc("POST /api/servers/{id}/players/{action}", h.handlePlayerAction)
 	h.mux.HandleFunc("PUT /api/servers/{id}/verification", h.handleVerificationPut)
 	h.mux.HandleFunc("POST /api/servers/{id}/fix-auth", h.handleServerFixAuth)
+	h.mux.HandleFunc("GET /api/servers/{id}/sync", h.handleSyncGet)
+	h.mux.HandleFunc("PUT /api/servers/{id}/sync", h.handleSyncPut)
+	h.mux.HandleFunc("POST /api/servers/{id}/sync/push", h.handleSyncPush)
+	h.mux.HandleFunc("POST /api/servers/{id}/sync/pull", h.handleSyncPull)
+	h.mux.HandleFunc("GET /api/servers/{id}/sync/export", h.handleSyncExport)
+	h.mux.HandleFunc("POST /api/servers/{id}/sync/import", h.handleSyncImport)
 	h.mux.HandleFunc("GET /api/servers/{id}/logs/stream", h.handleLogsStream)
 
 	distSub, err := fs.Sub(staticFS, "dist")
@@ -775,6 +787,138 @@ func (h *Handler) handleServerFixAuth(w http.ResponseWriter, r *http.Request) {
 		h.notifier.Emit("info", "Switching to Offline Mode", "Set online-mode=false & enforce-secure-profile=false and restarting server…", id)
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "restarting"})
+}
+
+func (h *Handler) handleSyncGet(w http.ResponseWriter, r *http.Request) {
+	if h.syncMgr == nil {
+		writeError(w, http.StatusServiceUnavailable, "world sync unavailable")
+		return
+	}
+	check := r.URL.Query().Get("remote") != "false"
+	writeJSON(w, http.StatusOK, h.syncMgr.GetView(r.Context(), r.PathValue("id"), check))
+}
+
+func (h *Handler) handleSyncPut(w http.ResponseWriter, r *http.Request) {
+	if h.syncMgr == nil {
+		writeError(w, http.StatusServiceUnavailable, "world sync unavailable")
+		return
+	}
+	var cfg worldsync.Config
+	if err := json.NewDecoder(r.Body).Decode(&cfg); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON body")
+		return
+	}
+	view, err := h.syncMgr.SaveConfig(r.PathValue("id"), cfg)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, view)
+}
+
+func (h *Handler) handleSyncPush(w http.ResponseWriter, r *http.Request) {
+	if h.syncMgr == nil {
+		writeError(w, http.StatusServiceUnavailable, "world sync unavailable")
+		return
+	}
+	id := r.PathValue("id")
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+		defer cancel()
+		_, _ = h.syncMgr.ReleaseAndPush(ctx, id, "manual release")
+	}()
+	writeJSON(w, http.StatusAccepted, map[string]string{"status": "pushing"})
+}
+
+func (h *Handler) handleSyncPull(w http.ResponseWriter, r *http.Request) {
+	if h.syncMgr == nil {
+		writeError(w, http.StatusServiceUnavailable, "world sync unavailable")
+		return
+	}
+	var body struct {
+		Force bool `json:"force"`
+		Start bool `json:"start"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&body)
+	id := r.PathValue("id")
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+		defer cancel()
+		_, _, err := h.syncMgr.PullAndClaim(ctx, id, body.Force)
+		if err == nil && body.Start {
+			_ = h.serverMgr.Start(id)
+		}
+	}()
+	writeJSON(w, http.StatusAccepted, map[string]string{"status": "pulling"})
+}
+
+func (h *Handler) handleSyncExport(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	dir := h.serverMgr.Dir(id)
+	if dir == "" {
+		writeError(w, http.StatusNotFound, "server not found")
+		return
+	}
+	if h.serverMgr.IsRunning(id) {
+		writeError(w, http.StatusConflict, "please stop the server before exporting the world zip")
+		return
+	}
+	tmpZip := filepath.Join(h.paths.CacheDir, fmt.Sprintf("export-%s.zip", id))
+	defer func() { _ = os.Remove(tmpZip) }()
+	includeAddons := r.URL.Query().Get("addons") != "false"
+	if _, err := worldsync.CreateBundleZip(dir, tmpZip, includeAddons); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	w.Header().Set("Content-Type", "application/zip")
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s.minehost-world.zip"`, id))
+	http.ServeFile(w, r, tmpZip)
+}
+
+func (h *Handler) handleSyncImport(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	dir := h.serverMgr.Dir(id)
+	if dir == "" {
+		writeError(w, http.StatusNotFound, "server not found")
+		return
+	}
+	if h.serverMgr.IsRunning(id) {
+		writeError(w, http.StatusConflict, "please stop the server before importing a world zip")
+		return
+	}
+	if err := r.ParseMultipartForm(32 << 20); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid upload form")
+		return
+	}
+	file, _, err := r.FormFile("bundle")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "missing 'bundle' zip file")
+		return
+	}
+	defer file.Close()
+
+	tmpZip := filepath.Join(h.paths.CacheDir, fmt.Sprintf("import-%s.zip", id))
+	defer func() { _ = os.Remove(tmpZip) }()
+	out, err := os.Create(tmpZip)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if _, err := io.Copy(out, io.LimitReader(file, 2<<30)); err != nil { // 2 GB cap
+		_ = out.Close()
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	_ = out.Close()
+
+	if err := worldsync.ExtractBundleZip(tmpZip, dir); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if h.notifier != nil {
+		h.notifier.Emit("success", "World Imported", "Extracted world bundle (previous world backed up in .minehost-prev-backup/).", id)
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "imported"})
 }
 
 func (h *Handler) handleLogsStream(w http.ResponseWriter, r *http.Request) {

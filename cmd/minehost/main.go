@@ -23,6 +23,7 @@ import (
 	"minehost/internal/tray"
 	"minehost/internal/updater"
 	"minehost/internal/web"
+	"minehost/internal/worldsync"
 )
 
 func main() {
@@ -70,9 +71,32 @@ func main() {
 		notifier.Emit(level, title, message, serverID)
 	})
 
+	syncMgr, err := worldsync.NewManager(paths.WorldSyncFile, paths.CacheDir, worldsync.ServerHooks{
+		Dir:         serverMgr.Dir,
+		Meta:        serverMgr.Meta,
+		IsRunning:   serverMgr.IsRunning,
+		OnlineCount: serverMgr.OnlineCount,
+		StopAndWait: serverMgr.StopAndWait,
+	}, notifier)
+	if err != nil {
+		log.Fatalf("Failed to load world sync config: %v", err)
+	}
+
 	autoMgr, err := autolaunch.NewManager(paths.AutoLaunchFile, autolaunch.ServerHooks{
 		IsRunning:  serverMgr.IsRunning,
 		ServerName: serverMgr.Name,
+		BeforeStart: func(serverID, reason string) error {
+			if cs, err := serverMgr.Console(serverID); err == nil {
+				cs.Append("SYSTEM", "Checking online drive for latest world before starting…")
+			}
+			return syncMgr.AutoPullOnAppOpen(serverID)
+		},
+		OnAppClosed: func(serverID, appName string) {
+			if cs, err := serverMgr.Console(serverID); err == nil {
+				cs.Append("SYSTEM", fmt.Sprintf("%s closed — saving & pushing world if Cloud Sync is enabled…", appName))
+			}
+			_ = syncMgr.AutoPushOnAppClose(serverID)
+		},
 		Start: func(serverID, reason string) error {
 			if cs, err := serverMgr.Console(serverID); err == nil {
 				cs.Append("SYSTEM", "Auto-launch triggered: "+reason)
@@ -100,7 +124,7 @@ func main() {
 		}
 	})
 
-	handler, err := web.NewHandler(paths, javaMgr, cat, serverMgr, autoMgr, notifier, updateMgr, upnpMgr, playitMgr)
+	handler, err := web.NewHandler(paths, javaMgr, cat, serverMgr, autoMgr, notifier, updateMgr, upnpMgr, playitMgr, syncMgr)
 	if err != nil {
 		log.Fatalf("Failed to initialize web dashboard: %v", err)
 	}
