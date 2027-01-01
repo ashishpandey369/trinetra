@@ -68,6 +68,18 @@
       </div>
     </header>
 
+    <div id="global-sync-banner" class="global-sync-banner hidden" role="alert" aria-live="assertive">
+      <div class="global-sync-top">
+        <strong id="global-sync-title">Do NOT shut down yet — saving &amp; pushing your world to Cloud…</strong>
+        <span id="global-sync-pct" class="tabular">0%</span>
+        <button type="button" id="btn-global-sync-close-anyway" class="btn btn-secondary btn-sm">Close Anyway</button>
+      </div>
+      <div class="progress-track">
+        <div id="global-sync-bar" class="progress-fill" style="width:0%"></div>
+      </div>
+      <div id="global-sync-detail" class="muted-label tabular">Preparing world backup…</div>
+    </div>
+
     <div class="workspace">
       <aside class="sidebar" aria-label="Minecraft servers">
         <div class="sidebar-header">
@@ -674,6 +686,49 @@
               <div class="settings-card">
                 <div class="section-intro compact">
                   <div>
+                    <h2>Cloud Save Frequency &amp; Progress</h2>
+                    <p>Choose how often MineHost automatically uploads your world to the cloud while playing. Local <code>save-all</code> already runs every <strong>1 minute</strong>.</p>
+                  </div>
+                  <button type="button" id="btn-set-cloud-now" class="btn btn-primary btn-sm">Save to Cloud Now</button>
+                </div>
+                <div class="form-grid" style="margin-bottom:10px; align-items:end">
+                  <label class="field">
+                    <span>Auto Cloud Save Frequency</span>
+                    <select id="set-cloud-interval">
+                      <option value="0">Off (push only when closing)</option>
+                      <option value="1">Every 1 min (small worlds only)</option>
+                      <option value="5">Every 5 min</option>
+                      <option value="10">Every 10 min (recommended)</option>
+                      <option value="15">Every 15 min</option>
+                      <option value="30">Every 30 min</option>
+                    </select>
+                  </label>
+                  <div class="field">
+                    <span>Last Cloud Save</span>
+                    <code id="set-cloud-last" class="cloud-last-code">Not pushed yet</code>
+                  </div>
+                </div>
+                <div class="cloud-save-prog-wrap">
+                  <div class="field-row">
+                    <span id="set-cloud-label" class="muted-label">Idle — ready to save to cloud</span>
+                    <strong id="set-cloud-pct" class="tabular">0%</strong>
+                  </div>
+                  <div class="progress-track">
+                    <div id="set-cloud-bar" class="progress-fill" style="width:0%"></div>
+                  </div>
+                </div>
+                <div class="info-kv-list" style="margin-top:10px">
+                  <div>
+                    <span class="kv-key">World Folder</span>
+                    <code id="set-cloud-world-link"></code>
+                    <button type="button" id="btn-set-cloud-open-world" class="chip-btn" style="margin-left:6px">Open Folder</button>
+                  </div>
+                </div>
+              </div>
+
+              <div class="settings-card">
+                <div class="section-intro compact">
+                  <div>
                     <h2>MineHost App &amp; Auto Launch</h2>
                     <p>Configure app auto-launch rules or check for a newer executable from GitHub.</p>
                   </div>
@@ -1226,6 +1281,30 @@
         <button type="submit" id="btn-accept-invite" class="btn btn-primary">Join &amp; Auto-Setup</button>
       </div>
     </form>
+  </dialog>
+
+  <!-- Cloud Push Warning Popup (shown while pushing world after TLauncher close / manual push) -->
+  <dialog id="modal-cloud-push" class="modal modal-sm" aria-labelledby="cloud-push-title">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2 id="cloud-push-title">Saving &amp; Pushing World to Cloud…</h2>
+      </div>
+      <div class="modal-body">
+        <p id="cloud-push-warning-text"><strong>Do NOT shut down or close your laptop yet.</strong> Wait until the progress bar reaches 100% so your latest builds are safely uploaded.</p>
+        <div class="field-row">
+          <span id="cloud-push-phase" class="muted-label">Preparing world backup…</span>
+          <strong id="cloud-push-pct" class="tabular">0%</strong>
+        </div>
+        <div class="progress-track">
+          <div id="cloud-push-bar" class="progress-fill" style="width:0%"></div>
+        </div>
+        <p class="muted-text" style="margin:6px 0 0">Tip: Your local world is already flushed every 1 minute. If you click <strong>Close Anyway</strong>, the upload keeps running in the background while MineHost stays open.</p>
+      </div>
+      <div class="modal-footer">
+        <button type="button" id="btn-cloud-push-close-anyway" class="btn btn-secondary">Close Anyway</button>
+        <button type="button" id="btn-cloud-push-done" class="btn btn-primary hidden">Done — Safe to Close</button>
+      </div>
+    </div>
   </dialog>
 
   <div id="toast-container" class="toast-container" aria-live="polite" aria-atomic="true"></div>

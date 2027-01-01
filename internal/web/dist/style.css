@@ -1534,6 +1534,55 @@ input:focus, select:focus, textarea:focus, button:focus-visible {
   outline-offset: 1px;
 }
 
+/* Global Cloud Push Warning Banner + Progress */
+.global-sync-banner {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 18px;
+  background: rgba(245, 158, 11, 0.14);
+  border-bottom: 1px solid rgba(245, 158, 11, 0.45);
+  color: #fde68a;
+  font-size: 13px;
+}
+
+.global-sync-banner.done {
+  background: rgba(16, 185, 129, 0.14);
+  border-bottom-color: rgba(16, 185, 129, 0.45);
+  color: #a7f3d0;
+}
+
+.global-sync-top {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.global-sync-top strong {
+  flex: 1;
+  min-width: 220px;
+}
+
+.cloud-save-prog-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-input);
+}
+
+.cloud-last-code {
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+  font-size: 12.5px;
+  display: block;
+}
+
 .btn:disabled {
   opacity: 0.5;
   cursor: not-allowed;

@@ -651,10 +651,12 @@
 
       const line = $('sync-status-line');
       line.className = 'update-status-line';
+      const pct = Math.max(0, Math.min(100, v.progressPct || 0));
+      updateCloudProgressUI(v);
       if (v.busy) {
         line.classList.add('error');
-        line.textContent = `⏳ Do NOT shut down or close your laptop yet — ${v.phase || 'syncing world to cloud…'}`;
-        setCloudBanner('sync-conn-banner', 'sync-conn-dot', 'sync-conn-text', 'checking', `Pushing to cloud… please wait (${v.phase || 'working'}).`);
+        line.textContent = `⏳ Do NOT shut down or close your laptop yet — ${v.phase || 'syncing world to cloud…'} (${pct}%)`;
+        setCloudBanner('sync-conn-banner', 'sync-conn-dot', 'sync-conn-text', 'checking', `Pushing to cloud… ${pct}% (${v.phase || 'working'}).`);
       } else if (v.remoteError) {
         line.classList.add('error');
         line.textContent = `Cloud check error: ${v.remoteError}`;
@@ -1007,7 +1009,9 @@
     $('set-mem-label').textContent = `${srv.memoryMB} MB`;
     $('set-jvm-args').value = srv.extraJvmArgs || '';
     $('set-dir').textContent = srv.dir;
-    $('set-world-dir').textContent = srv.worldDir || `${srv.dir}/world`;
+    const wDir = srv.worldDir || `${srv.dir}/world`;
+    $('set-world-dir').textContent = wDir;
+    if ($('set-cloud-world-link')) $('set-cloud-world-link').textContent = wDir;
     const snapCount = srv.snapshotCount || 0;
     $('set-snap-dir').textContent = `${srv.snapshotsDir || `${srv.dir}/.minehost-autosaves`} (${snapCount} saved)`;
     $('set-last-saved').textContent = srv.lastSavedAt
@@ -2348,7 +2352,9 @@
           body: body ? JSON.stringify(body) : undefined,
         });
         toast(msg, 'info');
-        setTimeout(() => loadSync(srv.id, true), 1200);
+        state.dismissedPushBanner = false;
+        pollCloudPushProgress(srv.id);
+        setTimeout(() => loadSync(srv.id, true, true), 1200);
       } catch (err) {
         toast(err.message, 'error');
       }
@@ -2414,6 +2420,65 @@
       const srv = getSelectedServer();
       if (!srv) return;
       await api(`/api/servers/${encodeURIComponent(srv.id)}/open-folder?target=world`, { method: 'POST' }).catch((err) => toast(err.message, 'error'));
+    });
+    $('btn-set-cloud-open-world').addEventListener('click', async () => {
+      const srv = getSelectedServer();
+      if (!srv) return;
+      await api(`/api/servers/${encodeURIComponent(srv.id)}/open-folder?target=world`, { method: 'POST' }).catch((err) => toast(err.message, 'error'));
+    });
+    $('btn-global-sync-close-anyway').addEventListener('click', () => {
+      state.dismissedPushBanner = true;
+      $('global-sync-banner').classList.add('hidden');
+    });
+    $('btn-cloud-push-close-anyway').addEventListener('click', () => {
+      state.dismissedPushBanner = true;
+      $('modal-cloud-push').close();
+    });
+    $('btn-cloud-push-done').addEventListener('click', () => {
+      state.dismissedPushBanner = false;
+      $('modal-cloud-push').close();
+      $('global-sync-banner').classList.add('hidden');
+    });
+    $('set-cloud-interval').addEventListener('change', async (e) => {
+      const srv = getSelectedServer();
+      if (!srv) return;
+      const mins = Number(e.target.value) || 0;
+      try {
+        const cur = await api(`/api/servers/${encodeURIComponent(srv.id)}/sync?remote=false`);
+        await api(`/api/servers/${encodeURIComponent(srv.id)}/sync`, {
+          method: 'PUT',
+          body: JSON.stringify({
+            provider: cur.provider || 'none',
+            hostName: cur.hostName || '',
+            minecraftUsername: cur.minecraftUsername || '',
+            githubRepo: cur.githubRepo || '',
+            webdavUrl: cur.webdavUrl || '',
+            webdavUser: cur.webdavUser || '',
+            folderPath: cur.folderPath || '',
+            autoPullOnAppOpen: cur.autoPullOnAppOpen,
+            autoPushOnAppClose: cur.autoPushOnAppClose,
+            stopOnlyIfEmpty: cur.stopOnlyIfEmpty,
+            includeAddons: cur.includeAddons,
+            cloudBackupIntervalMin: mins,
+          }),
+        });
+        if ($('sync-backup-interval')) $('sync-backup-interval').value = String(mins);
+        toast(mins > 0 ? `Cloud auto-save set to every ${mins} min` : 'Cloud auto-save set to push on close only', 'success');
+      } catch (err) {
+        toast(`Could not save frequency: ${err.message}`, 'error');
+      }
+    });
+    $('btn-set-cloud-now').addEventListener('click', async () => {
+      const srv = getSelectedServer();
+      if (!srv) return;
+      state.dismissedPushBanner = false;
+      try {
+        await api(`/api/servers/${encodeURIComponent(srv.id)}/sync/backup-now`, { method: 'POST' });
+        toast('Uploading world snapshot to cloud…', 'info');
+        pollCloudPushProgress(srv.id);
+      } catch (err) {
+        toast(err.message, 'error');
+      }
     });
     $('btn-set-open-snaps').addEventListener('click', async () => {
       const srv = getSelectedServer();
@@ -2520,9 +2585,93 @@
     }
   }
 
+  function updateCloudProgressUI(v) {
+    if (!v) return;
+    const pct = Math.max(0, Math.min(100, v.busy ? (v.progressPct || 0) : (v.lastSyncAt ? 100 : 0)));
+    if ($('set-cloud-interval') && document.activeElement !== $('set-cloud-interval')) {
+      $('set-cloud-interval').value = String(v.cloudBackupIntervalMin ?? 0);
+    }
+    if ($('set-cloud-last')) {
+      $('set-cloud-last').textContent = v.lastSyncAt
+        ? `${new Date(v.lastSyncAt).toLocaleString()} (Rev #${v.localRevision || 0})`
+        : 'Not pushed yet';
+    }
+    if ($('set-cloud-bar')) $('set-cloud-bar').style.width = `${pct}%`;
+    if ($('set-cloud-pct')) $('set-cloud-pct').textContent = `${pct}%`;
+    if ($('set-cloud-label')) {
+      $('set-cloud-label').textContent = v.busy
+        ? (v.phase || 'Uploading world to cloud…')
+        : (v.lastSyncAt ? 'All changes synced to cloud' : 'Idle — configure Cloud Sync to auto-save');
+    }
+
+    const banner = $('global-sync-banner');
+    const modal = $('modal-cloud-push');
+    if (v.busy) {
+      state.cloudPushActive = true;
+      banner.classList.remove('hidden', 'done');
+      if (state.dismissedPushBanner) banner.classList.add('hidden');
+      $('global-sync-title').textContent = 'Do NOT shut down yet — saving & pushing your world to Cloud…';
+      $('global-sync-pct').textContent = `${pct}%`;
+      $('global-sync-bar').style.width = `${pct}%`;
+      $('global-sync-detail').textContent = v.phase || 'Saving world…';
+
+      if (v.pushWarning && !state.dismissedPushBanner && modal && !modal.open) {
+        modal.showModal();
+      }
+      if (modal && modal.open) {
+        $('cloud-push-title').textContent = 'Saving & Pushing World to Cloud…';
+        $('cloud-push-warning-text').innerHTML = '<strong>Do NOT shut down or close your laptop yet.</strong> Wait until the progress bar reaches 100% so your latest builds are safely uploaded.';
+        $('cloud-push-phase').textContent = v.phase || 'Uploading…';
+        $('cloud-push-pct').textContent = `${pct}%`;
+        $('cloud-push-bar').style.width = `${pct}%`;
+        $('btn-cloud-push-close-anyway').classList.remove('hidden');
+        $('btn-cloud-push-done').classList.add('hidden');
+      }
+    } else if (state.cloudPushActive) {
+      state.cloudPushActive = false;
+      banner.classList.remove('hidden');
+      banner.classList.add('done');
+      $('global-sync-title').textContent = 'World saved & pushed to Cloud! Safe to close now.';
+      $('global-sync-pct').textContent = '100%';
+      $('global-sync-bar').style.width = '100%';
+      $('global-sync-detail').textContent = v.lastError ? `Finished with error: ${v.lastError}` : 'Completed cleanly.';
+      if (modal && modal.open) {
+        $('cloud-push-title').textContent = v.lastError ? 'Cloud Push Finished With Error' : 'World Saved & Pushed!';
+        $('cloud-push-warning-text').textContent = v.lastError ? v.lastError : 'Your latest world is safely uploaded to the cloud. You can close safely now.';
+        $('cloud-push-phase').textContent = v.lastError ? 'Error' : 'Complete';
+        $('cloud-push-pct').textContent = '100%';
+        $('cloud-push-bar').style.width = '100%';
+        $('btn-cloud-push-close-anyway').classList.add('hidden');
+        $('btn-cloud-push-done').classList.remove('hidden');
+      } else {
+        setTimeout(() => banner.classList.add('hidden'), 6000);
+      }
+    }
+  }
+
+  function pollCloudPushProgress(serverId) {
+    if (state.pushPollTimer) clearInterval(state.pushPollTimer);
+    state.pushPollTimer = setInterval(async () => {
+      try {
+        const v = await api(`/api/servers/${encodeURIComponent(serverId)}/sync?remote=false`);
+        updateCloudProgressUI(v);
+        if (!v.busy) {
+          clearInterval(state.pushPollTimer);
+          state.pushPollTimer = null;
+        }
+      } catch (_) {}
+    }, 350);
+  }
+
   async function init() {
     initPasswordToggles();
     bindEvents();
+    window.addEventListener('beforeunload', (e) => {
+      if (state.cloudPushActive) {
+        e.preventDefault();
+        e.returnValue = '';
+      }
+    });
     const params = new URLSearchParams(window.location.search);
     const updatedTo = params.get('updated');
     await loadInfo();
@@ -2550,6 +2699,16 @@
       pollNotifications(false);
       if (state.activeTab === 'players' && state.selectedId && tickCount % 3 === 0) {
         loadPlayers(state.selectedId);
+      }
+      if (state.selectedId) {
+        api(`/api/servers/${encodeURIComponent(state.selectedId)}/sync?remote=false`)
+          .then((v) => {
+            updateCloudProgressUI(v);
+            if (v.busy && !state.pushPollTimer) {
+              pollCloudPushProgress(state.selectedId);
+            }
+          })
+          .catch(() => {});
       }
     }, 2000);
     setTimeout(() => checkForUpdates(true), 2500);
