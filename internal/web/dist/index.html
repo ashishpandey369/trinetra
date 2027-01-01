@@ -202,6 +202,7 @@
             <button type="button" role="tab" id="tab-btn-console" class="tab active" data-tab="console" aria-selected="true">Console</button>
             <button type="button" role="tab" id="tab-btn-players" class="tab" data-tab="players" aria-selected="false">Players &amp; Verify</button>
             <button type="button" role="tab" id="tab-btn-properties" class="tab" data-tab="properties" aria-selected="false">Properties</button>
+            <button type="button" role="tab" id="tab-btn-sync" class="tab" data-tab="sync" aria-selected="false">Cloud Sync</button>
             <button type="button" role="tab" id="tab-btn-settings" class="tab" data-tab="settings" aria-selected="false">Settings</button>
           </nav>
 
@@ -361,6 +362,136 @@
                 <div id="raw-props-list" class="raw-props-list"></div>
               </details>
             </form>
+          </div>
+
+          <!-- Cloud Sync & Host Hand-off Tab -->
+          <div id="tab-sync" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-sync">
+            <div class="panel-scroll">
+              <div class="settings-card">
+                <div class="section-intro compact">
+                  <div>
+                    <h2>Cloud World Sync &amp; Host Hand-off</h2>
+                    <p>Auto-push your world when you close TLauncher and auto-pull when your friend opens theirs — no extra sync apps required with GitHub Release Slot or WebDAV.</p>
+                  </div>
+                  <button type="button" id="btn-sync-refresh" class="btn btn-secondary btn-sm">Check Cloud</button>
+                </div>
+
+                <div id="sync-status-line" class="update-status-line">Cloud sync not configured yet.</div>
+
+                <div id="sync-actions-row" class="inline-actions-row">
+                  <button type="button" id="btn-sync-push" class="btn btn-warning">Release Host &amp; Push World</button>
+                  <button type="button" id="btn-sync-pull" class="btn btn-success">Pull Latest &amp; Take Over</button>
+                  <button type="button" id="btn-sync-pull-start" class="btn btn-primary">Pull &amp; Start Server</button>
+                  <button type="button" id="btn-sync-force-pull" class="btn btn-ghost btn-sm">Force Take Over</button>
+                </div>
+              </div>
+
+              <form id="sync-form" class="settings-card">
+                <h2>Sync Provider Settings</h2>
+                <div class="form-grid">
+                  <label class="field">
+                    <span>Online Drive / Sync Method</span>
+                    <select id="sync-provider">
+                      <option value="none">Disabled</option>
+                      <option value="github">GitHub Release Slot (Free, 2 GB/file, Zero Extra Apps)</option>
+                      <option value="webdav">WebDAV Cloud Drive (Koofr 10GB, Nextcloud, pCloud)</option>
+                      <option value="folder">Shared Sync Folder (Google Drive Desktop, OneDrive, Syncthing)</option>
+                    </select>
+                  </label>
+                  <label class="field">
+                    <span>Your Host Name (shown on lock)</span>
+                    <input type="text" id="sync-hostname" placeholder="e.g. Ashish-Laptop">
+                  </label>
+                </div>
+
+                <div id="sync-fields-github" class="sync-provider-fields hidden">
+                  <div class="form-grid">
+                    <label class="field">
+                      <span>Repository (owner/repo — can be private!)</span>
+                      <input type="text" id="sync-gh-repo" placeholder="ashishpandey369/my-mc-world">
+                    </label>
+                    <label class="field">
+                      <span>GitHub Token (repo scope)</span>
+                      <input type="password" id="sync-gh-token" placeholder="Leave blank to keep saved token" autocomplete="off">
+                    </label>
+                  </div>
+                  <p class="muted-text">Uses a single overwritten Release asset (<code>world-sync-&lt;id&gt;</code>) — up to <strong>2 GB per zip</strong>, NOT git commits, zero repo bloat.</p>
+                </div>
+
+                <div id="sync-fields-webdav" class="sync-provider-fields hidden">
+                  <label class="field">
+                    <span>WebDAV Folder URL</span>
+                    <input type="text" id="sync-webdav-url" placeholder="https://app.koofr.net/dav/Koofr/MineHost-SMP">
+                  </label>
+                  <div class="form-grid">
+                    <label class="field">
+                      <span>Username / Email</span>
+                      <input type="text" id="sync-webdav-user" autocomplete="off">
+                    </label>
+                    <label class="field">
+                      <span>App Password</span>
+                      <input type="password" id="sync-webdav-pass" placeholder="Leave blank to keep saved password" autocomplete="off">
+                    </label>
+                  </div>
+                  <p class="muted-text">Works directly over HTTPS with zero extra installs (e.g. Koofr 10 GB free, Nextcloud, OwnCloud, pCloud).</p>
+                </div>
+
+                <div id="sync-fields-folder" class="sync-provider-fields hidden">
+                  <label class="field">
+                    <span>Shared Local Folder Path</span>
+                    <input type="text" id="sync-folder-path" placeholder="G:\My Drive\MineHost-Sync  or  ~/MineHost-Sync">
+                  </label>
+                  <p class="muted-text">Pick a folder synced by Google Drive for Desktop, OneDrive, Dropbox, or Syncthing with Editor (read/write) access on both laptops.</p>
+                </div>
+
+                <div class="verify-toggles">
+                  <label class="verify-toggle-row">
+                    <div>
+                      <strong>Auto-pull latest world when TLauncher / app opens</strong>
+                      <small>Pulls newer builds from the online drive before starting the server.</small>
+                    </div>
+                    <input type="checkbox" id="sync-auto-pull" checked>
+                  </label>
+                  <label class="verify-toggle-row">
+                    <div>
+                      <strong>Auto-stop &amp; push world when TLauncher / app closes</strong>
+                      <small>Saves cleanly, zips worlds, uploads to the online drive, and releases the host lock.</small>
+                    </div>
+                    <input type="checkbox" id="sync-auto-push" checked>
+                  </label>
+                  <label class="verify-toggle-row">
+                    <div>
+                      <strong>Only auto-stop if no friends are online</strong>
+                      <small>Keeps the server running while friends are actively playing.</small>
+                    </div>
+                    <input type="checkbox" id="sync-stop-empty">
+                  </label>
+                  <label class="verify-toggle-row">
+                    <div>
+                      <strong>Include plugins / mods / config folders in zip</strong>
+                      <small>Keep ON if you want plugins/mods synced alongside the world.</small>
+                    </div>
+                    <input type="checkbox" id="sync-include-addons">
+                  </label>
+                </div>
+
+                <div class="form-actions">
+                  <button type="submit" class="btn btn-primary">Save Sync Settings</button>
+                </div>
+              </form>
+
+              <div class="settings-card">
+                <h2>Manual .minehost-world.zip Export / Import</h2>
+                <p class="muted-text">No account needed — download a single zip snapshot to share via WhatsApp, Discord, USB, or Google Drive web. Stop the server first.</p>
+                <div class="inline-actions-row">
+                  <button type="button" id="btn-sync-export" class="btn btn-secondary btn-sm">Export World .zip</button>
+                  <label class="btn btn-secondary btn-sm file-btn">
+                    Import World .zip
+                    <input type="file" id="input-sync-import" accept=".zip" class="hidden">
+                  </label>
+                </div>
+              </div>
+            </div>
           </div>
 
           <div id="tab-settings" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-settings">

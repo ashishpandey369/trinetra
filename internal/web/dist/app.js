@@ -433,6 +433,8 @@
       loadProperties(srv.id);
     } else if (tabName === 'players') {
       loadPlayers(srv.id);
+    } else if (tabName === 'sync') {
+      loadSync(srv.id, true);
     } else if (tabName === 'settings') {
       syncSettingsForm();
     }
@@ -498,6 +500,64 @@
 
       row.append(left, actions);
       box.appendChild(row);
+    }
+  }
+
+  // --- Cloud World Sync & Hand-off ---
+  function toggleSyncProviderFields() {
+    const prov = $('sync-provider').value;
+    $('sync-fields-github').classList.toggle('hidden', prov !== 'github');
+    $('sync-fields-webdav').classList.toggle('hidden', prov !== 'webdav');
+    $('sync-fields-folder').classList.toggle('hidden', prov !== 'folder');
+  }
+
+  async function loadSync(serverId, checkRemote = true) {
+    try {
+      const v = await api(`/api/servers/${encodeURIComponent(serverId)}/sync?remote=${checkRemote}`);
+      $('sync-provider').value = v.provider || 'none';
+      $('sync-hostname').value = v.hostName || '';
+      $('sync-gh-repo').value = v.githubRepo || '';
+      $('sync-gh-token').value = '';
+      $('sync-gh-token').placeholder = v.hasGithubToken ? 'Saved (leave blank to keep)' : 'GitHub token (repo scope)';
+      $('sync-webdav-url').value = v.webdavUrl || '';
+      $('sync-webdav-user').value = v.webdavUser || '';
+      $('sync-webdav-pass').value = '';
+      $('sync-webdav-pass').placeholder = v.hasWebdavPass ? 'Saved (leave blank to keep)' : 'App password';
+      $('sync-folder-path').value = v.folderPath || '';
+      $('sync-auto-pull').checked = Boolean(v.autoPullOnAppOpen);
+      $('sync-auto-push').checked = Boolean(v.autoPushOnAppClose);
+      $('sync-stop-empty').checked = Boolean(v.stopOnlyIfEmpty);
+      $('sync-include-addons').checked = Boolean(v.includeAddons);
+      toggleSyncProviderFields();
+
+      const line = $('sync-status-line');
+      line.className = 'update-status-line';
+      if (v.busy) {
+        line.textContent = v.phase || 'Syncing…';
+      } else if (v.remoteError) {
+        line.classList.add('error');
+        line.textContent = `Cloud check error: ${v.remoteError}`;
+      } else if (v.provider === 'none' || !v.provider) {
+        line.textContent = 'Choose a provider below (GitHub Release Slot, WebDAV Cloud Drive, or Shared Folder) and click Save Sync Settings.';
+      } else if (!v.remoteLock) {
+        line.textContent = `Configured (${v.provider}). No world pushed yet — click "Release Host & Push World" to upload Rev #1.`;
+      } else {
+        const lk = v.remoteLock;
+        const sizeMB = ((lk.sizeBytes || 0) / (1024 * 1024)).toFixed(1);
+        const when = lk.updatedAt ? new Date(lk.updatedAt).toLocaleString() : '';
+        if (lk.status === 'active' && lk.machineId !== v.machineId) {
+          line.classList.add('error');
+          line.textContent = `Locked: currently hosted by ${lk.hostName} (Rev #${lk.revision}, ${sizeMB} MB · ${when}).`;
+        } else if (lk.status === 'released') {
+          line.classList.add('available');
+          line.textContent = `Ready to take over! Rev #${lk.revision} (${sizeMB} MB) released by ${lk.hostName} at ${when} · Local Rev #${v.localRevision || 0}`;
+        } else {
+          line.classList.add('available');
+          line.textContent = `Active on this PC (${lk.hostName}) · Rev #${lk.revision} (${sizeMB} MB) · ${when}`;
+        }
+      }
+    } catch (err) {
+      toast(`Sync status failed: ${err.message}`, 'error');
     }
   }
 
@@ -1686,6 +1746,80 @@
       }
     });
 
+    // Cloud Sync events
+    $('sync-provider').addEventListener('change', toggleSyncProviderFields);
+    $('btn-sync-refresh').addEventListener('click', () => {
+      const srv = getSelectedServer();
+      if (srv) loadSync(srv.id, true);
+    });
+    $('sync-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const srv = getSelectedServer();
+      if (!srv) return;
+      try {
+        await api(`/api/servers/${encodeURIComponent(srv.id)}/sync`, {
+          method: 'PUT',
+          body: JSON.stringify({
+            provider: $('sync-provider').value,
+            hostName: $('sync-hostname').value.trim(),
+            githubRepo: $('sync-gh-repo').value.trim(),
+            githubToken: $('sync-gh-token').value.trim(),
+            webdavUrl: $('sync-webdav-url').value.trim(),
+            webdavUser: $('sync-webdav-user').value.trim(),
+            webdavPass: $('sync-webdav-pass').value,
+            folderPath: $('sync-folder-path').value.trim(),
+            autoPullOnAppOpen: $('sync-auto-pull').checked,
+            autoPushOnAppClose: $('sync-auto-push').checked,
+            stopOnlyIfEmpty: $('sync-stop-empty').checked,
+            includeAddons: $('sync-include-addons').checked,
+          }),
+        });
+        toast('Cloud sync settings saved!', 'success');
+        loadSync(srv.id, true);
+      } catch (err) {
+        toast(err.message, 'error');
+      }
+    });
+    const triggerSync = async (endpoint, body, msg) => {
+      const srv = getSelectedServer();
+      if (!srv) return;
+      try {
+        await api(`/api/servers/${encodeURIComponent(srv.id)}/sync/${endpoint}`, {
+          method: 'POST',
+          body: body ? JSON.stringify(body) : undefined,
+        });
+        toast(msg, 'info');
+        setTimeout(() => loadSync(srv.id, true), 1200);
+      } catch (err) {
+        toast(err.message, 'error');
+      }
+    };
+    $('btn-sync-push').addEventListener('click', () => triggerSync('push', null, 'Stopping server, zipping & pushing world…'));
+    $('btn-sync-pull').addEventListener('click', () => triggerSync('pull', { force: false, start: false }, 'Pulling latest world from cloud…'));
+    $('btn-sync-pull-start').addEventListener('click', () => triggerSync('pull', { force: false, start: true }, 'Pulling latest world and starting server…'));
+    $('btn-sync-force-pull').addEventListener('click', () => triggerSync('pull', { force: true, start: false }, 'Force taking over host lock & pulling…'));
+    $('btn-sync-export').addEventListener('click', () => {
+      const srv = getSelectedServer();
+      if (srv) window.location.href = `/api/servers/${encodeURIComponent(srv.id)}/sync/export?addons=${$('sync-include-addons').checked}`;
+    });
+    $('input-sync-import').addEventListener('change', async (e) => {
+      const srv = getSelectedServer();
+      const file = e.target.files?.[0];
+      if (!srv || !file) return;
+      const fd = new FormData();
+      fd.append('bundle', file);
+      try {
+        const resp = await fetch(`/api/servers/${encodeURIComponent(srv.id)}/sync/import`, { method: 'POST', body: fd });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok) throw new Error(data.error || 'Import failed');
+        toast('World imported! Previous world backed up in .minehost-prev-backup/', 'success');
+      } catch (err) {
+        toast(err.message, 'error');
+      } finally {
+        e.target.value = '';
+      }
+    });
+
     // Properties save
     $('properties-form').addEventListener('submit', async (e) => {
       e.preventDefault();
@@ -1776,6 +1910,9 @@
       pollNotifications(false);
       if (state.activeTab === 'players' && state.selectedId && tickCount % 3 === 0) {
         loadPlayers(state.selectedId);
+      }
+      if (state.activeTab === 'sync' && state.selectedId && tickCount % 2 === 0) {
+        loadSync(state.selectedId, false);
       }
     }, 1500);
     setTimeout(() => checkForUpdates(true), 2500);
