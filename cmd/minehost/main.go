@@ -32,6 +32,7 @@ func main() {
 	noBrowser := flag.Bool("no-browser", false, "Do not automatically open the app window / browser")
 	appMode := flag.Bool("app-mode", true, "Open MineHost in a standalone desktop app window when Chrome/Edge/Chromium is installed")
 	enableTray := flag.Bool("tray", true, "Run with a background system tray icon (Windows & Linux desktop)")
+	noShortcut := flag.Bool("no-shortcut", false, "Do not auto-create Desktop/Start Menu shortcut on first launch")
 	installShortcut := flag.Bool("install-shortcut", false, "Create a Desktop/Start Menu/Application Launcher shortcut and exit")
 	showVersion := flag.Bool("version", false, "Print version and exit")
 	flag.Parse()
@@ -53,6 +54,9 @@ func main() {
 	paths, err := config.NewPaths(*dataDir)
 	if err != nil {
 		log.Fatalf("Failed to initialize data directory: %v", err)
+	}
+	if !*noShortcut && !*noBrowser {
+		go web.EnsureDesktopShortcutOnce(paths.DataDir)
 	}
 
 	notifier := notify.NewCenter(60)

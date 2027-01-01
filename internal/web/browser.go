@@ -103,7 +103,31 @@ func EmbeddedIcon() (pngBytes []byte, icoBytes []byte) {
 	return pngBytes, icoBytes
 }
 
-// InstallDesktopShortcut creates a proper app launcher entry on Linux (~/.local/share/applications)
+// EnsureDesktopShortcutOnce creates the Desktop/Start Menu/App Launcher icon once on first launch
+// (tracked via markerPath inside dataDir so deleting a shortcut manually won't recreate it on every launch).
+func EnsureDesktopShortcutOnce(dataDir string) {
+	if dataDir == "" {
+		return
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return
+	}
+	// Avoid polluting the user's Desktop when running binaries from temp dirs.
+	tmpDir := os.TempDir()
+	if tmpDir != "" && strings.HasPrefix(exe, tmpDir) {
+		return
+	}
+	marker := filepath.Join(dataDir, ".shortcut-installed")
+	if _, err := os.Stat(marker); err == nil {
+		return
+	}
+	if _, err := InstallDesktopShortcut(); err == nil {
+		_ = os.WriteFile(marker, []byte("ok\n"), 0o644)
+	}
+}
+
+// InstallDesktopShortcut creates a proper app launcher entry on Linux (both App Menu and ~/Desktop)
 // or a Desktop + Start Menu shortcut on Windows, with the native MineHost icon attached.
 func InstallDesktopShortcut() (string, error) {
 	exe, err := os.Executable()
@@ -131,7 +155,6 @@ func InstallDesktopShortcut() (string, error) {
 				iconLine = fmt.Sprintf("Icon=%s\n", iconPath)
 			}
 		}
-		desktopFile := filepath.Join(appDir, "minehost.desktop")
 		content := fmt.Sprintf(`[Desktop Entry]
 Type=Application
 Name=MineHost
@@ -142,10 +165,22 @@ Exec="%s"
 Categories=Game;Utility;Network;
 StartupNotify=true
 `, exe, iconLine)
-		if err := os.WriteFile(desktopFile, []byte(content), 0o755); err != nil {
+		appEntry := filepath.Join(appDir, "minehost.desktop")
+		if err := os.WriteFile(appEntry, []byte(content), 0o755); err != nil {
 			return "", err
 		}
-		return desktopFile, nil
+		// Also place a trusted launcher icon on ~/Desktop when it exists.
+		desktopDir := filepath.Join(home, "Desktop")
+		if info, err := os.Stat(desktopDir); err == nil && info.IsDir() {
+			deskEntry := filepath.Join(desktopDir, "MineHost.desktop")
+			if os.WriteFile(deskEntry, []byte(content), 0o755) == nil {
+				if gio, err := exec.LookPath("gio"); err == nil {
+					_ = exec.Command(gio, "set", deskEntry, "metadata::trusted", "true").Run()
+				}
+				return fmt.Sprintf("%s and %s", deskEntry, appEntry), nil
+			}
+		}
+		return appEntry, nil
 
 	case "windows":
 		iconPath := ""
