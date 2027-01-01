@@ -63,6 +63,10 @@ type View struct {
 	RemoteError    string       `json:"remoteError,omitempty"`
 	Busy           bool         `json:"busy"`
 	Phase          string       `json:"phase,omitempty"`
+	ProgressBytes  int64        `json:"progressBytes"`
+	ProgressTotal  int64        `json:"progressTotal"`
+	ProgressPct    int          `json:"progressPct"`
+	PushWarning    bool         `json:"pushWarning,omitempty"`
 }
 
 // ServerHooks connects worldsync to the server manager without import cycles.
@@ -89,6 +93,14 @@ type hbState struct {
 	nextAt      time.Time
 }
 
+type syncProgress struct {
+	phase   string
+	done    int64
+	total   int64
+	pct     int
+	warning bool
+}
+
 // Manager coordinates cloud world bundles, active-host locks, and automatic push/pull on app open/close.
 type Manager struct {
 	stateFile string
@@ -96,11 +108,12 @@ type Manager struct {
 	hooks     ServerHooks
 	notifier  *notify.Center
 
-	mu     sync.Mutex
-	store  storeData
-	busy   map[string]string
-	hb     map[string]*hbState
-	stopCh chan struct{}
+	mu       sync.Mutex
+	store    storeData
+	busy     map[string]string
+	progress map[string]syncProgress
+	hb       map[string]*hbState
+	stopCh   chan struct{}
 }
 
 // NewManager creates a world sync manager backed by stateFile.
@@ -113,8 +126,9 @@ func NewManager(stateFile, cacheDir string, hooks ServerHooks, notifier *notify.
 		store: storeData{
 			Servers: make(map[string]Config),
 		},
-		busy: make(map[string]string),
-		hb:   make(map[string]*hbState),
+		busy:     make(map[string]string),
+		progress: make(map[string]syncProgress),
+		hb:       make(map[string]*hbState),
 	}
 	if err := m.load(); err != nil {
 		return nil, err
@@ -207,6 +221,7 @@ func (m *Manager) GetView(ctx context.Context, serverID string, checkRemote bool
 		}
 	}
 	phase := m.busy[serverID]
+	prog := m.progress[serverID]
 	machineID := m.store.MachineID
 	m.mu.Unlock()
 
@@ -227,6 +242,10 @@ func (m *Manager) GetView(ctx context.Context, serverID string, checkRemote bool
 		IsOwner:        isOwner,
 		Busy:           phase != "",
 		Phase:          phase,
+		ProgressBytes:  prog.done,
+		ProgressTotal:  prog.total,
+		ProgressPct:    prog.pct,
+		PushWarning:    phase != "" && prog.warning,
 	}
 	// Never return secrets back to the browser.
 	v.WebDAVPass = ""
@@ -408,14 +427,14 @@ func (m *Manager) ReleaseAndPush(ctx context.Context, serverID string, reason st
 	}
 
 	if m.hooks.IsRunning(serverID) {
-		m.setPhase(serverID, "Stopping server to save world safely…")
+		m.setProgress(serverID, "Stopping server to save world safely…", 0, 0, 8, true)
 		if err := m.hooks.StopAndWait(serverID, 30*time.Second); err != nil {
 			m.setErr(serverID, err)
 			return LockInfo{}, err
 		}
 	}
 
-	m.setPhase(serverID, "Compressing world bundle (.zip)…")
+	m.setProgress(serverID, "Compressing world bundle (.zip)…", 0, 0, 18, true)
 	tmpZip := filepath.Join(m.cacheDir, fmt.Sprintf("push-%s.zip", serverID))
 	defer func() { _ = os.Remove(tmpZip) }()
 
@@ -475,12 +494,22 @@ func (m *Manager) ReleaseAndPush(ctx context.Context, serverID string, reason st
 		PlayersOnline:     0,
 	}
 
-	m.setPhase(serverID, fmt.Sprintf("Uploading world-bundle.zip (%.1f MB)…", float64(sizeBytes)/(1024*1024)))
-	if err := prov.UploadBundle(ctx, tmpZip); err != nil {
+	m.setProgress(serverID, fmt.Sprintf("Uploading world-bundle.zip (%.1f MB)…", float64(sizeBytes)/(1024*1024)), 0, sizeBytes, 25, true)
+	if err := prov.UploadBundle(ctx, tmpZip, func(done, total int64) {
+		pct := 25
+		if total > 0 {
+			pct = 25 + int((done*73)/total)
+		}
+		if pct > 98 {
+			pct = 98
+		}
+		m.setProgress(serverID, fmt.Sprintf("Uploading %.1f / %.1f MB (%d%%)…", float64(done)/(1024*1024), float64(total)/(1024*1024), pct), done, total, pct, true)
+	}); err != nil {
 		m.setErr(serverID, err)
 		m.emit("error", "World Push Failed", fmt.Sprintf("%s: %v", srvName, err), serverID)
 		return LockInfo{}, err
 	}
+	m.setProgress(serverID, "Finalizing cloud lock…", sizeBytes, sizeBytes, 99, true)
 
 	lock := LockInfo{
 		ServerName:     srvName,
@@ -770,6 +799,7 @@ func (m *Manager) BackgroundCloudBackup(ctx context.Context, serverID string) er
 	if err != nil {
 		return err
 	}
+	m.setProgress(serverID, "Creating local snapshot (.zip)…", 0, 0, 15, false)
 	snapPath, sizeBytes, err := m.CreateLocalSnapshot(serverID)
 	if err != nil {
 		return err
@@ -783,10 +813,21 @@ func (m *Manager) BackgroundCloudBackup(ctx context.Context, serverID string) er
 	if remote != nil && remote.Revision >= nextRev {
 		nextRev = remote.Revision + 1
 	}
-	if err := prov.UploadBundle(ctx, snapPath); err != nil {
+	m.setProgress(serverID, fmt.Sprintf("Uploading cloud backup (%.1f MB)…", float64(sizeBytes)/(1024*1024)), 0, sizeBytes, 25, false)
+	if err := prov.UploadBundle(ctx, snapPath, func(done, total int64) {
+		pct := 25
+		if total > 0 {
+			pct = 25 + int((done*73)/total)
+		}
+		if pct > 98 {
+			pct = 98
+		}
+		m.setProgress(serverID, fmt.Sprintf("Cloud backup: %.1f / %.1f MB (%d%%)…", float64(done)/(1024*1024), float64(total)/(1024*1024), pct), done, total, pct, false)
+	}); err != nil {
 		m.setErr(serverID, err)
 		return err
 	}
+	m.setProgress(serverID, "Updating cloud lock…", sizeBytes, sizeBytes, 99, false)
 	nowStr := time.Now().Format(time.RFC3339)
 	var members map[string]MemberInfo
 	ownerID := cfg.OwnerMachineID
@@ -1334,12 +1375,29 @@ func (m *Manager) StopHeartbeat() {
 func (m *Manager) setPhase(serverID, phase string) {
 	m.mu.Lock()
 	m.busy[serverID] = phase
+	p := m.progress[serverID]
+	p.phase = phase
+	m.progress[serverID] = p
+	m.mu.Unlock()
+}
+
+func (m *Manager) setProgress(serverID, phase string, done, total int64, pct int, warning bool) {
+	m.mu.Lock()
+	m.busy[serverID] = phase
+	m.progress[serverID] = syncProgress{
+		phase:   phase,
+		done:    done,
+		total:   total,
+		pct:     pct,
+		warning: warning,
+	}
 	m.mu.Unlock()
 }
 
 func (m *Manager) clearBusy(serverID string) {
 	m.mu.Lock()
 	delete(m.busy, serverID)
+	delete(m.progress, serverID)
 	m.mu.Unlock()
 }
 

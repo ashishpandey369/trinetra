@@ -136,6 +136,7 @@ func NewHandler(
 	h.mux.HandleFunc("GET /api/servers/{id}/sync", h.handleSyncGet)
 	h.mux.HandleFunc("PUT /api/servers/{id}/sync", h.handleSyncPut)
 	h.mux.HandleFunc("POST /api/servers/{id}/sync/push", h.handleSyncPush)
+	h.mux.HandleFunc("POST /api/servers/{id}/sync/backup-now", h.handleSyncBackupNow)
 	h.mux.HandleFunc("POST /api/servers/{id}/sync/pull", h.handleSyncPull)
 	h.mux.HandleFunc("POST /api/servers/{id}/sync/test", h.handleSyncTest)
 	h.mux.HandleFunc("POST /api/sync/test", h.handleSyncTestGlobal)
@@ -888,6 +889,30 @@ func (h *Handler) handleSyncPush(w http.ResponseWriter, r *http.Request) {
 		_, _ = h.syncMgr.ReleaseAndPush(ctx, id, "manual release")
 	}()
 	writeJSON(w, http.StatusAccepted, map[string]string{"status": "pushing"})
+}
+
+func (h *Handler) handleSyncBackupNow(w http.ResponseWriter, r *http.Request) {
+	if h.syncMgr == nil {
+		writeError(w, http.StatusServiceUnavailable, "world sync unavailable")
+		return
+	}
+	id := r.PathValue("id")
+	if h.serverMgr.IsRunning(id) {
+		_ = h.serverMgr.SendCommand(id, "save-all")
+		time.Sleep(600 * time.Millisecond)
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+		defer cancel()
+		if err := h.syncMgr.BackgroundCloudBackup(ctx, id); err != nil {
+			if h.notifier != nil {
+				h.notifier.Emit("error", "Cloud Backup Failed", err.Error(), id)
+			}
+		} else if h.notifier != nil {
+			h.notifier.Emit("success", "Cloud Backup Saved", "World snapshot uploaded to cloud successfully!", id)
+		}
+	}()
+	writeJSON(w, http.StatusAccepted, map[string]string{"status": "backing_up"})
 }
 
 func (h *Handler) handleSyncPull(w http.ResponseWriter, r *http.Request) {

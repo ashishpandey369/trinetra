@@ -21,11 +21,34 @@ const (
 	lockFileName   = "active-host.json"
 )
 
+// ProgressFunc reports uploaded bytes and total bytes during world bundle transfer.
+type ProgressFunc func(done, total int64)
+
+type countingReader struct {
+	r          io.Reader
+	done       int64
+	total      int64
+	lastReport time.Time
+	cb         ProgressFunc
+}
+
+func (c *countingReader) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	if n > 0 {
+		c.done += int64(n)
+		if c.cb != nil && (time.Since(c.lastReport) >= 120*time.Millisecond || err == io.EOF) {
+			c.cb(c.done, c.total)
+			c.lastReport = time.Now()
+		}
+	}
+	return n, err
+}
+
 // Provider abstracts online/shared cloud storage for world-bundle.zip + active-host.json.
 type Provider interface {
 	ReadLock(ctx context.Context) (*LockInfo, error)
 	WriteLock(ctx context.Context, lock LockInfo) error
-	UploadBundle(ctx context.Context, localZipPath string) error
+	UploadBundle(ctx context.Context, localZipPath string, onProgress ProgressFunc) error
 	DownloadBundle(ctx context.Context, destZipPath string) error
 	Test(ctx context.Context) error
 }
@@ -110,16 +133,33 @@ func (p *folderProvider) WriteLock(ctx context.Context, lock LockInfo) error {
 	return os.Rename(tmp, filepath.Join(p.dir, lockFileName))
 }
 
-func (p *folderProvider) UploadBundle(ctx context.Context, localZipPath string) error {
+func (p *folderProvider) UploadBundle(ctx context.Context, localZipPath string, onProgress ProgressFunc) error {
 	_ = ctx
 	if err := os.MkdirAll(p.dir, 0o755); err != nil {
 		return err
 	}
+	src, err := os.Open(localZipPath)
+	if err != nil {
+		return err
+	}
+	defer src.Close()
+	st, err := src.Stat()
+	if err != nil {
+		return err
+	}
+	var r io.Reader = src
+	if onProgress != nil {
+		onProgress(0, st.Size())
+		r = &countingReader{r: src, total: st.Size(), cb: onProgress}
+	}
 	dest := filepath.Join(p.dir, bundleFileName)
 	tmp := dest + ".tmp"
-	if err := copyFile(localZipPath, tmp); err != nil {
+	if err := writeToFile(tmp, r); err != nil {
 		_ = os.Remove(tmp)
 		return err
+	}
+	if onProgress != nil {
+		onProgress(st.Size(), st.Size())
 	}
 	return os.Rename(tmp, dest)
 }
@@ -248,7 +288,7 @@ func (p *webdavProvider) WriteLock(ctx context.Context, lock LockInfo) error {
 	return nil
 }
 
-func (p *webdavProvider) UploadBundle(ctx context.Context, localZipPath string) error {
+func (p *webdavProvider) UploadBundle(ctx context.Context, localZipPath string, onProgress ProgressFunc) error {
 	_ = p.ensureCollection(ctx)
 	f, err := os.Open(localZipPath)
 	if err != nil {
@@ -259,13 +299,21 @@ func (p *webdavProvider) UploadBundle(ctx context.Context, localZipPath string) 
 	if err != nil {
 		return err
 	}
-	resp, err := p.do(ctx, http.MethodPut, p.fileURL(bundleFileName), f, st.Size())
+	var body io.Reader = f
+	if onProgress != nil {
+		onProgress(0, st.Size())
+		body = &countingReader{r: f, total: st.Size(), cb: onProgress}
+	}
+	resp, err := p.do(ctx, http.MethodPut, p.fileURL(bundleFileName), body, st.Size())
 	if err != nil {
 		return err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return fmt.Errorf("WebDAV upload failed (HTTP %d)", resp.StatusCode)
+	}
+	if onProgress != nil {
+		onProgress(st.Size(), st.Size())
 	}
 	return nil
 }
@@ -510,7 +558,7 @@ func (p *githubReleaseProvider) WriteLock(ctx context.Context, lock LockInfo) er
 	return p.uploadAsset(ctx, lockFileName, "application/json", bytes.NewReader(data), int64(len(data)))
 }
 
-func (p *githubReleaseProvider) UploadBundle(ctx context.Context, localZipPath string) error {
+func (p *githubReleaseProvider) UploadBundle(ctx context.Context, localZipPath string, onProgress ProgressFunc) error {
 	f, err := os.Open(localZipPath)
 	if err != nil {
 		return err
@@ -520,7 +568,18 @@ func (p *githubReleaseProvider) UploadBundle(ctx context.Context, localZipPath s
 	if err != nil {
 		return err
 	}
-	return p.uploadAsset(ctx, bundleFileName, "application/zip", f, st.Size())
+	var body io.Reader = f
+	if onProgress != nil {
+		onProgress(0, st.Size())
+		body = &countingReader{r: f, total: st.Size(), cb: onProgress}
+	}
+	if err := p.uploadAsset(ctx, bundleFileName, "application/zip", body, st.Size()); err != nil {
+		return err
+	}
+	if onProgress != nil {
+		onProgress(st.Size(), st.Size())
+	}
+	return nil
 }
 
 func (p *githubReleaseProvider) DownloadBundle(ctx context.Context, destZipPath string) error {
