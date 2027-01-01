@@ -209,11 +209,58 @@
           <!-- Players & Verification Tab -->
           <div id="tab-players" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-players">
             <div class="panel-scroll">
-              <div class="settings-card">
+              <div class="section-intro">
+                <div>
+                  <h2>Players &amp; Access Lists</h2>
+                  <p>Add or remove players below. Changes save immediately when stopped, or verify directly against Minecraft when running.</p>
+                </div>
+                <button type="button" id="btn-refresh-players" class="btn btn-secondary btn-sm">Refresh Lists</button>
+              </div>
+
+              <div class="player-lists-grid">
+                <div class="settings-card player-card">
+                  <div class="player-card-head">
+                    <h3>Whitelist (Allowed)</h3>
+                    <span id="whitelist-count" class="count-pill tabular">0</span>
+                  </div>
+                  <form id="form-whitelist-add" class="inline-form">
+                    <input type="text" id="input-whitelist-name" placeholder="Minecraft username" required minlength="3" maxlength="16" pattern="[A-Za-z0-9_]{3,16}">
+                    <button type="submit" class="btn btn-primary btn-sm">Add</button>
+                  </form>
+                  <div id="list-whitelist" class="player-chips" aria-live="polite"></div>
+                </div>
+
+                <div class="settings-card player-card">
+                  <div class="player-card-head">
+                    <h3>Admins (OPs)</h3>
+                    <span id="ops-count" class="count-pill tabular">0</span>
+                  </div>
+                  <form id="form-op-add" class="inline-form">
+                    <input type="text" id="input-op-name" placeholder="Minecraft username" required minlength="3" maxlength="16" pattern="[A-Za-z0-9_]{3,16}">
+                    <button type="submit" class="btn btn-secondary btn-sm">Grant OP</button>
+                  </form>
+                  <div id="list-ops" class="player-chips" aria-live="polite"></div>
+                </div>
+
+                <div class="settings-card player-card">
+                  <div class="player-card-head">
+                    <h3>Banned Players</h3>
+                    <span id="banned-count" class="count-pill tabular">0</span>
+                  </div>
+                  <form id="form-ban-add" class="inline-form ban-form">
+                    <input type="text" id="input-ban-name" placeholder="Username" required minlength="3" maxlength="16" pattern="[A-Za-z0-9_]{3,16}">
+                    <input type="text" id="input-ban-reason" placeholder="Reason (optional)">
+                    <button type="submit" class="btn btn-danger btn-sm">Ban</button>
+                  </form>
+                  <div id="list-banned" class="player-chips" aria-live="polite"></div>
+                </div>
+              </div>
+
+              <div class="settings-card verify-settings-card">
                 <div class="section-intro compact">
                   <div>
-                    <h2>Player Verification &amp; Access</h2>
-                    <p>Control who can join this server and how Minecraft verifies accounts.</p>
+                    <h2>Player Verification Settings</h2>
+                    <p>Control how Minecraft verifies accounts before letting them join.</p>
                   </div>
                   <button type="button" id="btn-save-verification" class="btn btn-primary btn-sm">Save Access Rules</button>
                 </div>
@@ -229,7 +276,7 @@
                   <label class="verify-toggle-row">
                     <div>
                       <strong>Whitelist Only (Approved Players)</strong>
-                      <small>Only players listed in your Whitelist below can join this world.</small>
+                      <small>Only players listed in your Whitelist above can join this world.</small>
                     </div>
                     <input type="checkbox" id="verify-whitelist">
                   </label>
@@ -251,41 +298,11 @@
                   <summary>How to verify users properly (Quick Guide)</summary>
                   <ol>
                     <li><strong>Official Accounts:</strong> Keep <code>Online Mode</code> ON — Mojang/Microsoft cryptographically verifies every player automatically.</li>
-                    <li><strong>Private Friend Server:</strong> Turn <code>Whitelist</code> ON and add only your friends' exact usernames below.</li>
+                    <li><strong>Private Friend Server:</strong> Turn <code>Whitelist</code> ON and add only your friends' exact usernames above.</li>
                     <li><strong>TLauncher / Offline Mode:</strong> If friends use TLauncher, set <code>Online Mode</code> OFF, restart the server, add usernames to the whitelist, and install a password auth plugin so no one can impersonate another player.</li>
                     <li><strong>Admins (OP):</strong> Only grant OP to people you fully trust — admins can run every command and modify the world.</li>
                   </ol>
                 </details>
-              </div>
-
-              <div class="player-lists-grid">
-                <div class="settings-card player-card">
-                  <h3>Whitelist (Allowed Players)</h3>
-                  <form id="form-whitelist-add" class="inline-form">
-                    <input type="text" id="input-whitelist-name" placeholder="Exact Minecraft username" required minlength="3" maxlength="16" pattern="[A-Za-z0-9_]{3,16}">
-                    <button type="submit" class="btn btn-primary btn-sm">Add</button>
-                  </form>
-                  <div id="list-whitelist" class="player-chips"></div>
-                </div>
-
-                <div class="settings-card player-card">
-                  <h3>Admins (OPs)</h3>
-                  <form id="form-op-add" class="inline-form">
-                    <input type="text" id="input-op-name" placeholder="Exact Minecraft username" required minlength="3" maxlength="16" pattern="[A-Za-z0-9_]{3,16}">
-                    <button type="submit" class="btn btn-secondary btn-sm">Grant OP</button>
-                  </form>
-                  <div id="list-ops" class="player-chips"></div>
-                </div>
-
-                <div class="settings-card player-card">
-                  <h3>Banned Players</h3>
-                  <form id="form-ban-add" class="inline-form ban-form">
-                    <input type="text" id="input-ban-name" placeholder="Username" required minlength="3" maxlength="16" pattern="[A-Za-z0-9_]{3,16}">
-                    <input type="text" id="input-ban-reason" placeholder="Reason (optional)">
-                    <button type="submit" class="btn btn-danger btn-sm">Ban</button>
-                  </form>
-                  <div id="list-banned" class="player-chips"></div>
-                </div>
               </div>
             </div>
           </div>
