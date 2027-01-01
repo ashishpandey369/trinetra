@@ -23,6 +23,7 @@ import (
 	"minehost/internal/java"
 	"minehost/internal/notify"
 	"minehost/internal/server"
+	"minehost/internal/updater"
 )
 
 //go:embed dist/*
@@ -45,6 +46,7 @@ type Handler struct {
 	serverMgr     *server.Manager
 	autoLaunchMgr *autolaunch.Manager
 	notifier      *notify.Center
+	updateMgr     *updater.Manager
 	mux           *http.ServeMux
 
 	javaMu    sync.Mutex
@@ -59,6 +61,7 @@ func NewHandler(
 	mgr *server.Manager,
 	autoMgr *autolaunch.Manager,
 	notifier *notify.Center,
+	updateMgr *updater.Manager,
 ) (http.Handler, error) {
 	h := &Handler{
 		paths:         paths,
@@ -67,10 +70,14 @@ func NewHandler(
 		serverMgr:     mgr,
 		autoLaunchMgr: autoMgr,
 		notifier:      notifier,
+		updateMgr:     updateMgr,
 		mux:           http.NewServeMux(),
 	}
 
 	h.mux.HandleFunc("GET /api/info", h.handleInfo)
+	h.mux.HandleFunc("GET /api/update/status", h.handleUpdateStatus)
+	h.mux.HandleFunc("POST /api/update/check", h.handleUpdateCheck)
+	h.mux.HandleFunc("POST /api/update/install", h.handleUpdateInstall)
 	h.mux.HandleFunc("GET /api/network/public-ip", h.handlePublicIP)
 	h.mux.HandleFunc("POST /api/app/install-shortcut", h.handleInstallShortcut)
 	h.mux.HandleFunc("GET /api/notifications", h.handleNotifications)
@@ -154,15 +161,54 @@ func writeError(w http.ResponseWriter, status int, msg string) {
 }
 
 func (h *Handler) handleInfo(w http.ResponseWriter, r *http.Request) {
+	exePath := ""
+	if h.updateMgr != nil {
+		exePath = h.updateMgr.Status().ExePath
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"version":    config.AppVersion,
 		"os":         runtime.GOOS,
 		"arch":       runtime.GOARCH,
+		"exePath":    exePath,
 		"dataDir":    h.paths.DataDir,
 		"serversDir": h.paths.ServersDir,
 		"javaDir":    h.paths.JavaDir,
 		"localIps":   server.LocalIPv4Addresses(),
 	})
+}
+
+func (h *Handler) handleUpdateStatus(w http.ResponseWriter, r *http.Request) {
+	if h.updateMgr == nil {
+		writeError(w, http.StatusServiceUnavailable, "updater unavailable")
+		return
+	}
+	writeJSON(w, http.StatusOK, h.updateMgr.Status())
+}
+
+func (h *Handler) handleUpdateCheck(w http.ResponseWriter, r *http.Request) {
+	if h.updateMgr == nil {
+		writeError(w, http.StatusServiceUnavailable, "updater unavailable")
+		return
+	}
+	st, err := h.updateMgr.Check(r.Context())
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, st)
+		return
+	}
+	writeJSON(w, http.StatusOK, st)
+}
+
+func (h *Handler) handleUpdateInstall(w http.ResponseWriter, r *http.Request) {
+	if h.updateMgr == nil {
+		writeError(w, http.StatusServiceUnavailable, "updater unavailable")
+		return
+	}
+	st, err := h.updateMgr.StartInstall()
+	if err != nil {
+		writeError(w, http.StatusConflict, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusAccepted, st)
 }
 
 func (h *Handler) handlePublicIP(w http.ResponseWriter, r *http.Request) {

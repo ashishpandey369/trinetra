@@ -47,8 +47,14 @@
           </svg>
           Java Runtimes
         </button>
-        <button type="button" id="btn-install-shortcut" class="btn btn-ghost" title="Create Desktop / Start Menu app shortcut">
-          Install App
+        <button type="button" id="btn-app-settings" class="btn btn-secondary btn-settings" title="App Settings, Auto Launch & Updates">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <circle cx="12" cy="12" r="3"/>
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.77 1.02 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
+          </svg>
+          Settings
+          <span id="topbar-version-pill" class="version-pill">v—</span>
+          <span id="update-dot" class="update-dot hidden" title="Update available"></span>
         </button>
         <button type="button" id="btn-new-server" class="btn btn-primary">
           <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true">
@@ -375,6 +381,22 @@
                 </div>
               </form>
 
+              <div class="settings-card">
+                <div class="section-intro compact">
+                  <div>
+                    <h2>MineHost App &amp; Auto Launch</h2>
+                    <p>Configure app auto-launch rules or check for a newer executable from GitHub.</p>
+                  </div>
+                  <button type="button" id="btn-srv-version-update" class="btn btn-secondary btn-sm">
+                    <span id="srv-app-version">v—</span> · Check Update
+                  </button>
+                </div>
+                <div class="inline-actions-row">
+                  <button type="button" id="btn-srv-open-settings" class="btn btn-secondary btn-sm">Open App Settings</button>
+                  <button type="button" id="btn-srv-settings-autolaunch" class="btn btn-secondary btn-sm">Set Auto Launch</button>
+                </div>
+              </div>
+
               <div class="settings-card danger-card">
                 <h2>Danger Zone</h2>
                 <p>Permanently deletes this server and <strong>all generated files</strong> — worlds, player data, plugins, mods, logs, <code>server.jar</code>, and auto-launch rules.</p>
@@ -386,6 +408,79 @@
       </main>
     </div>
   </div>
+
+  <!-- App Settings Modal (Version / Auto-Update / Auto Launch / Shortcut) -->
+  <dialog id="modal-app-settings" class="modal modal-lg" aria-labelledby="app-settings-title">
+    <div class="modal-card">
+      <div class="modal-header">
+        <div>
+          <h2 id="app-settings-title">MineHost Settings</h2>
+          <p class="modal-subtitle">Version, one-click GitHub auto-update, Auto Launch, and desktop app options.</p>
+        </div>
+        <button type="button" class="icon-close" data-close-modal="modal-app-settings" aria-label="Close">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div class="settings-section-box update-box">
+          <div class="update-head">
+            <div>
+              <h3>App Version &amp; Updates</h3>
+              <p class="muted-text">Click your version button to check GitHub Releases, download the latest executable, verify SHA-256, install, and relaunch automatically.</p>
+            </div>
+            <button type="button" id="btn-version-action" class="btn btn-primary version-action-btn" title="Click to check for updates and install">
+              <span id="settings-version-label">v—</span>
+              <span id="settings-version-cta">Check &amp; Update</span>
+            </button>
+          </div>
+
+          <div id="update-status-line" class="update-status-line">Ready to check GitHub Releases.</div>
+
+          <div id="update-progress-wrap" class="hidden">
+            <div class="progress-track">
+              <div id="update-progress-bar" class="progress-fill"></div>
+            </div>
+            <div id="update-progress-bytes" class="muted-label tabular"></div>
+          </div>
+
+          <div class="info-kv-list">
+            <div><span class="kv-key">Executable</span><code id="settings-exe-path">—</code></div>
+            <div><span class="kv-key">Data Dir</span><code id="settings-data-dir">—</code></div>
+            <div><span class="kv-key">Platform</span><code id="settings-platform">—</code></div>
+          </div>
+        </div>
+
+        <div class="settings-section-box">
+          <div class="field-row">
+            <div>
+              <h3>Auto Launch</h3>
+              <p class="muted-text">Automatically start your Minecraft server when you open an app (like TLauncher or WhatsApp) or connect to a server address.</p>
+            </div>
+            <button type="button" id="btn-settings-open-autolaunch" class="btn btn-secondary btn-sm">
+              Manage Rules (<span id="settings-autolaunch-count">0</span>)
+            </button>
+          </div>
+          <label class="verify-toggle-row login-autostart-row">
+            <div>
+              <strong>Start MineHost in background when I log in</strong>
+              <small>Keeps your Auto Launch watchers ready right after your computer starts.</small>
+            </div>
+            <input type="checkbox" id="chk-settings-login-autostart">
+          </label>
+        </div>
+
+        <div class="settings-section-box">
+          <h3>Desktop App &amp; Alerts</h3>
+          <div class="inline-actions-row">
+            <button type="button" id="btn-install-shortcut" class="btn btn-secondary btn-sm">Install Desktop Shortcut</button>
+            <button type="button" id="btn-settings-browser-notif" class="btn btn-secondary btn-sm">Allow Browser Alerts</button>
+            <button type="button" id="btn-settings-java" class="btn btn-secondary btn-sm">Manage Java Runtimes</button>
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" data-close-modal="modal-app-settings">Close</button>
+      </div>
+    </div>
+  </dialog>
 
   <!-- Set Auto Launch Modal -->
   <dialog id="modal-autolaunch" class="modal modal-lg" aria-labelledby="autolaunch-title">
