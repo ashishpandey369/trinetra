@@ -793,6 +793,70 @@ func (m *Manager) SendCommand(id, command string) error {
 	return nil
 }
 
+// Dir returns the filesystem path of a server folder, or empty string if missing.
+func (m *Manager) Dir(id string) string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	ms, ok := m.servers[id]
+	if !ok {
+		return ""
+	}
+	return ms.dir
+}
+
+// Meta returns name, software type, and MC version for a server.
+func (m *Manager) Meta(id string) (name, srvType, mcVersion string, ok bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	ms, exists := m.servers[id]
+	if !exists {
+		return "", "", "", false
+	}
+	return ms.cfg.Name, string(ms.cfg.Type), ms.cfg.MCVersion, true
+}
+
+// OnlineCount returns how many players are currently connected.
+func (m *Manager) OnlineCount(id string) int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	ms, ok := m.servers[id]
+	if !ok {
+		return 0
+	}
+	return len(ms.onlinePlayers)
+}
+
+// StopAndWait gracefully stops a running server and blocks until the process exits cleanly.
+func (m *Manager) StopAndWait(id string, timeout time.Duration) error {
+	m.mu.Lock()
+	ms, ok := m.servers[id]
+	if !ok {
+		m.mu.Unlock()
+		return fmt.Errorf("server %q not found", id)
+	}
+	doneCh := ms.doneCh
+	running := ms.status == StatusRunning || ms.status == StatusStarting || ms.status == StatusStopping
+	m.mu.Unlock()
+	if !running || doneCh == nil {
+		return nil
+	}
+	if err := m.Stop(id); err != nil {
+		return err
+	}
+	select {
+	case <-doneCh:
+		return nil
+	case <-time.After(timeout):
+		_ = m.Kill(id)
+		select {
+		case <-doneCh:
+			return nil
+		case <-time.After(5 * time.Second):
+			return fmt.Errorf("timed out waiting for server to stop")
+		}
+	}
+}
+
 // Stop sends "stop" gracefully and waits up to 25s before force-terminating.
 func (m *Manager) Stop(id string) error {
 	m.mu.Lock()

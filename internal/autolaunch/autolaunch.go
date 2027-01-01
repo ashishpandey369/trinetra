@@ -52,9 +52,11 @@ type RuleView struct {
 
 // ServerHooks connects the auto-launch engine to the server manager without import cycles.
 type ServerHooks struct {
-	IsRunning  func(serverID string) bool
-	ServerName func(serverID string) string
-	Start      func(serverID string, reason string) error
+	IsRunning   func(serverID string) bool
+	ServerName  func(serverID string) string
+	Start       func(serverID string, reason string) error
+	BeforeStart func(serverID string, reason string) error
+	OnAppClosed func(serverID string, appName string)
 }
 
 // Manager persists and runs Auto Launch watchers for both installed apps and Minecraft addresses.
@@ -383,6 +385,7 @@ func (m *Manager) watchLoop() {
 func (m *Manager) pollAppRules() {
 	running := apps.RunningProcesses()
 	var triggers []Rule
+	var closed []Rule
 
 	m.mu.Lock()
 	for _, r := range m.rules {
@@ -394,12 +397,19 @@ func (m *Manager) pollAppRules() {
 		m.prevAppActive[r.ID] = active
 		if active && !wasActive {
 			triggers = append(triggers, r)
+		} else if !active && wasActive {
+			closed = append(closed, r)
 		}
 	}
 	m.mu.Unlock()
 
 	for _, r := range triggers {
 		m.triggerRule(r, fmt.Sprintf("Detected app %q launched", r.AppName))
+	}
+	for _, r := range closed {
+		if m.hooks.OnAppClosed != nil {
+			go m.hooks.OnAppClosed(r.ServerID, r.AppName)
+		}
 	}
 }
 
@@ -483,6 +493,12 @@ func (m *Manager) triggerRule(r Rule, reason string) {
 
 	if r.Notify && m.notifier != nil {
 		m.notifier.Emit("info", "Auto-Launch Triggered", fmt.Sprintf("Starting %s (%s)", r.ServerName, reason), r.ServerID)
+	}
+
+	if m.hooks.BeforeStart != nil {
+		if err := m.hooks.BeforeStart(r.ServerID, reason); err != nil {
+			m.recordRuleError(r.ID, err.Error())
+		}
 	}
 
 	if m.hooks.Start != nil {
