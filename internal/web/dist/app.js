@@ -433,7 +433,7 @@
       panel.classList.toggle('active', panel.id === `tab-${tabName}`);
     }
     if (state.syncPollTimer) {
-      clearInterval(state.syncPollTimer);
+      clearTimeout(state.syncPollTimer);
       state.syncPollTimer = null;
     }
     const srv = getSelectedServer();
@@ -444,14 +444,31 @@
       loadPlayers(srv.id);
     } else if (tabName === 'sync') {
       loadSync(srv.id, true, false);
-      state.syncPollTimer = setInterval(() => {
-        if (state.activeTab === 'sync' && state.selectedId === srv.id) {
-          loadSync(srv.id, true, true);
-        }
-      }, 2000);
+      scheduleSyncPoll(srv.id);
     } else if (tabName === 'settings') {
       syncSettingsForm();
     }
+  }
+
+  function scheduleSyncPoll(serverId) {
+    if (state.syncPollTimer) {
+      clearTimeout(state.syncPollTimer);
+      state.syncPollTimer = null;
+    }
+    state.syncPollTimer = setTimeout(async () => {
+      if (state.activeTab !== 'sync' || state.selectedId !== serverId) return;
+      if (!document.hidden && !state.syncPollBusy) {
+        state.syncPollBusy = true;
+        try {
+          await loadSync(serverId, true, true);
+        } finally {
+          state.syncPollBusy = false;
+        }
+      }
+      if (state.activeTab === 'sync' && state.selectedId === serverId) {
+        scheduleSyncPoll(serverId);
+      }
+    }, 5000);
   }
 
   function formatDuration(sec) {
@@ -1664,33 +1681,46 @@
 
   function startUpdatePolling() {
     if (state.updatePollTimer) clearInterval(state.updatePollTimer);
+    const startVer = state.updateStatus?.currentVersion || state.appVersion || '';
+    const reloadToVersion = (ver) => {
+      clearInterval(state.updatePollTimer);
+      state.updatePollTimer = null;
+      const target = `${window.location.origin}/?updated=${encodeURIComponent(ver || 'latest')}`;
+      window.location.replace(target);
+    };
     state.updatePollTimer = setInterval(async () => {
       try {
         const st = await api('/api/update/status');
+        // Fast relaunch (especially on Linux): detect new version immediately and hard-reload fresh UI!
+        if (startVer && st.currentVersion && st.currentVersion !== startVer) {
+          reloadToVersion(st.currentVersion);
+          return;
+        }
         renderUpdateStatus(st);
-        if (st.state === 'restarting') {
+        if (st.state === 'restarting' || st.state === 'installing') {
           state.relaunching = true;
         }
-        if (st.state === 'error' || st.state === 'up-to-date') {
+        if (st.state === 'error' || (st.state === 'up-to-date' && !state.relaunching)) {
           clearInterval(state.updatePollTimer);
           state.updatePollTimer = null;
         }
       } catch (_) {
-        // Server exited to relaunch the new executable — wait for it to come back and reload!
+        // Server exited to replace executable and relaunch — wait smoothly for it to come back on the same port.
         if (state.relaunching || (state.updateStatus && ['installing', 'restarting'].includes(state.updateStatus.state))) {
           state.relaunching = true;
-          $('update-status-line').textContent = 'Waiting for updated MineHost to finish relaunching…';
+          $('update-status-line').textContent = 'Installing update and restarting MineHost… please wait a few seconds.';
           try {
-            const info = await fetch('/api/info', { cache: 'no-store' });
-            if (info.ok) {
-              clearInterval(state.updatePollTimer);
-              state.updatePollTimer = null;
-              window.location.reload();
+            const resp = await fetch('/api/info', { cache: 'no-store' });
+            if (resp.ok) {
+              const info = await resp.json().catch(() => ({}));
+              if (!startVer || !info.appVersion || info.appVersion !== startVer) {
+                reloadToVersion(info.appVersion || 'latest');
+              }
             }
           } catch (_) {}
         }
       }
-    }, 650);
+    }, 600);
   }
 
   async function openAppSettingsModal() {
@@ -2419,21 +2449,25 @@
 
   async function init() {
     bindEvents();
+    const params = new URLSearchParams(window.location.search);
+    const updatedTo = params.get('updated');
     await loadInfo();
+    if (updatedTo) {
+      toast(`MineHost updated to v${updatedTo} and restarted smoothly!`, 'success');
+      window.history.replaceState({}, '', window.location.pathname);
+    }
     await refreshServers();
     await pollNotifications(true);
     let tickCount = 0;
     state.refreshTimer = setInterval(() => {
+      if (document.hidden) return;
       tickCount++;
       refreshServers();
       pollNotifications(false);
       if (state.activeTab === 'players' && state.selectedId && tickCount % 3 === 0) {
         loadPlayers(state.selectedId);
       }
-      if (state.activeTab === 'sync' && state.selectedId && tickCount % 2 === 0) {
-        loadSync(state.selectedId, false);
-      }
-    }, 1500);
+    }, 2000);
     setTimeout(() => checkForUpdates(true), 2500);
   }
 
