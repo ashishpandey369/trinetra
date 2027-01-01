@@ -3,7 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>MineHost — Local Minecraft Server Studio</title>
+  <title>MineHost — Minecraft Server Studio</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='2' y='2' width='28' height='28' rx='6' fill='%232d6a4f'/%3E%3Cpath d='M2 8a6 6 0 0 1 6-6h16a6 6 0 0 1 6 6v4H2V8Z' fill='%2352b788'/%3E%3Crect x='8' y='18' width='5' height='5' rx='1' fill='%231b4332'/%3E%3Crect x='19' y='18' width='5' height='5' rx='1' fill='%231b4332'/%3E%3Crect x='12' y='23' width='8' height='3' rx='1' fill='%231b4332'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="/style.css">
 </head>
 <body>
@@ -25,6 +26,19 @@
       </div>
 
       <div class="topbar-actions">
+        <button type="button" id="btn-notifications" class="btn btn-secondary btn-icon-label" title="Notifications">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/>
+            <path d="M13.73 21a2 2 0 0 1-3.46 0"/>
+          </svg>
+          <span id="notif-badge" class="notif-badge hidden">0</span>
+        </button>
+        <button type="button" id="btn-auto-launch" class="btn btn-secondary">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>
+          </svg>
+          Set Auto Launch
+        </button>
         <button type="button" id="btn-java-manager" class="btn btn-secondary">
           <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
             <path d="M18 8h1a4 4 0 0 1 0 8h-1"/>
@@ -32,6 +46,9 @@
             <line x1="6" y1="1" x2="6" y2="4"/><line x1="10" y1="1" x2="10" y2="4"/><line x1="14" y1="1" x2="14" y2="4"/>
           </svg>
           Java Runtimes
+        </button>
+        <button type="button" id="btn-install-shortcut" class="btn btn-ghost" title="Create Desktop / Start Menu app shortcut">
+          Install App
         </button>
         <button type="button" id="btn-new-server" class="btn btn-primary">
           <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true">
@@ -65,22 +82,25 @@
               <rect x="26" y="45" width="12" height="4" rx="1.5" fill="#74c69d"/>
             </svg>
             <h1>Host Minecraft in minutes</h1>
-            <p>Create Vanilla, Paper (plugins), or Fabric (mods) servers right on your computer. MineHost automatically downloads the right Java runtime and official server files.</p>
+            <p>Create Vanilla, Paper (plugins), or Fabric (mods) servers right on your computer. Set up Auto Launch by app or Minecraft address, verify players cleanly, and get desktop notifications when your server goes online.</p>
             <div class="empty-features">
               <div class="feature-item">
-                <strong>Auto Java Setup</strong>
-                <span>Downloads Eclipse Temurin JRE automatically when needed.</span>
+                <strong>Set Auto Launch</strong>
+                <span>Trigger your server automatically when TLauncher, WhatsApp, or any app opens — or when Minecraft joins your address.</span>
               </div>
               <div class="feature-item">
-                <strong>Live Console</strong>
-                <span>Real-time server logs and instant admin commands.</span>
+                <strong>Player Verification</strong>
+                <span>Manage online mode, whitelist, admins, and bans with built-in security guidance.</span>
               </div>
               <div class="feature-item">
-                <strong>Windows &amp; Linux</strong>
-                <span>Single portable binary with zero extra dependencies.</span>
+                <strong>Desktop App Mode</strong>
+                <span>Single portable binary for Windows &amp; Linux with OS notifications and shortcut installer.</span>
               </div>
             </div>
-            <button type="button" id="btn-empty-create" class="btn btn-primary btn-lg">Create Your First Server</button>
+            <div class="empty-actions">
+              <button type="button" id="btn-empty-create" class="btn btn-primary btn-lg">Create Your First Server</button>
+              <button type="button" id="btn-empty-shortcut" class="btn btn-secondary btn-lg">Install Desktop Shortcut</button>
+            </div>
           </div>
         </section>
 
@@ -90,11 +110,13 @@
               <div class="detail-title-row">
                 <h1 id="srv-name">Server</h1>
                 <span id="srv-status-badge" class="status-badge">stopped</span>
+                <span id="srv-verify-badge" class="meta-chip verify-chip">Mojang Verified</span>
               </div>
               <div class="detail-meta-row">
                 <span id="srv-build-badge" class="meta-chip">Paper</span>
                 <span id="srv-java-badge" class="meta-chip">Java 21</span>
                 <span id="srv-mem-badge" class="meta-chip">2048 MB</span>
+                <span id="srv-size-badge" class="meta-chip">0 MB</span>
                 <span id="srv-pid-badge" class="meta-chip hidden">PID</span>
               </div>
               <div class="join-row">
@@ -106,6 +128,9 @@
                   <span class="copy-label">LAN:</span>
                   <code id="srv-join-lan"></code>
                 </button>
+                <button type="button" id="btn-check-public-ip" class="copy-chip" title="Check your public IP for internet play">
+                  <span id="public-ip-label">Public IP</span>
+                </button>
                 <button type="button" id="btn-open-folder" class="copy-chip" title="Open server folder">
                   Open Folder
                 </button>
@@ -113,6 +138,7 @@
             </div>
 
             <div class="detail-controls">
+              <button type="button" id="btn-srv-autolaunch" class="btn btn-secondary">Set Auto Launch</button>
               <button type="button" id="btn-start" class="btn btn-success">Start</button>
               <button type="button" id="btn-stop" class="btn btn-warning hidden">Stop</button>
               <button type="button" id="btn-restart" class="btn btn-secondary hidden">Restart</button>
@@ -148,6 +174,7 @@
 
           <nav class="tabs" role="tablist" aria-label="Server sections">
             <button type="button" role="tab" id="tab-btn-console" class="tab active" data-tab="console" aria-selected="true">Console</button>
+            <button type="button" role="tab" id="tab-btn-players" class="tab" data-tab="players" aria-selected="false">Players &amp; Verify</button>
             <button type="button" role="tab" id="tab-btn-properties" class="tab" data-tab="properties" aria-selected="false">Properties</button>
             <button type="button" role="tab" id="tab-btn-settings" class="tab" data-tab="settings" aria-selected="false">Settings</button>
           </nav>
@@ -174,9 +201,93 @@
 
             <form id="console-form" class="console-input-bar">
               <span class="prompt-glyph">&gt;</span>
-              <input type="text" id="console-input" placeholder="Enter server command (e.g. op YourName, say Hello)…" autocomplete="off" spellcheck="false">
+              <input type="text" id="console-input" placeholder="Enter server command (e.g. op YourName, whitelist add Friend)…" autocomplete="off" spellcheck="false">
               <button type="submit" id="btn-send-cmd" class="btn btn-primary">Send</button>
             </form>
+          </div>
+
+          <!-- Players & Verification Tab -->
+          <div id="tab-players" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-players">
+            <div class="panel-scroll">
+              <div class="settings-card">
+                <div class="section-intro compact">
+                  <div>
+                    <h2>Player Verification &amp; Access</h2>
+                    <p>Control who can join this server and how Minecraft verifies accounts.</p>
+                  </div>
+                  <button type="button" id="btn-save-verification" class="btn btn-primary btn-sm">Save Access Rules</button>
+                </div>
+
+                <div class="verify-toggles">
+                  <label class="verify-toggle-row">
+                    <div>
+                      <strong>Online Mode (Mojang / Microsoft Account Verification)</strong>
+                      <small>Recommended. Confirms every player actually owns the account they sign in with.</small>
+                    </div>
+                    <input type="checkbox" id="verify-online-mode">
+                  </label>
+                  <label class="verify-toggle-row">
+                    <div>
+                      <strong>Whitelist Only (Approved Players)</strong>
+                      <small>Only players listed in your Whitelist below can join this world.</small>
+                    </div>
+                    <input type="checkbox" id="verify-whitelist">
+                  </label>
+                  <label class="verify-toggle-row">
+                    <div>
+                      <strong>Enforce Secure Profile</strong>
+                      <small>Requires Mojang-signed chat keys for modern Minecraft versions.</small>
+                    </div>
+                    <input type="checkbox" id="verify-secure-profile">
+                  </label>
+                </div>
+
+                <div id="verify-offline-warning" class="banner banner-warning inner-banner hidden">
+                  <strong>Offline / TLauncher Mode Active</strong>
+                  <p>With Online Mode OFF, anyone can enter any username (even an admin's). Always enable <strong>Whitelist</strong> and install a login password plugin (e.g., <em>AuthMeReloaded</em> for Paper or <em>EasyAuth</em> for Fabric) before sharing publicly.</p>
+                </div>
+
+                <details class="verify-guide">
+                  <summary>How to verify users properly (Quick Guide)</summary>
+                  <ol>
+                    <li><strong>Official Accounts:</strong> Keep <code>Online Mode</code> ON — Mojang/Microsoft cryptographically verifies every player automatically.</li>
+                    <li><strong>Private Friend Server:</strong> Turn <code>Whitelist</code> ON and add only your friends' exact usernames below.</li>
+                    <li><strong>TLauncher / Offline Mode:</strong> If friends use TLauncher, set <code>Online Mode</code> OFF, restart the server, add usernames to the whitelist, and install a password auth plugin so no one can impersonate another player.</li>
+                    <li><strong>Admins (OP):</strong> Only grant OP to people you fully trust — admins can run every command and modify the world.</li>
+                  </ol>
+                </details>
+              </div>
+
+              <div class="player-lists-grid">
+                <div class="settings-card player-card">
+                  <h3>Whitelist (Allowed Players)</h3>
+                  <form id="form-whitelist-add" class="inline-form">
+                    <input type="text" id="input-whitelist-name" placeholder="Exact Minecraft username" required minlength="3" maxlength="16" pattern="[A-Za-z0-9_]{3,16}">
+                    <button type="submit" class="btn btn-primary btn-sm">Add</button>
+                  </form>
+                  <div id="list-whitelist" class="player-chips"></div>
+                </div>
+
+                <div class="settings-card player-card">
+                  <h3>Admins (OPs)</h3>
+                  <form id="form-op-add" class="inline-form">
+                    <input type="text" id="input-op-name" placeholder="Exact Minecraft username" required minlength="3" maxlength="16" pattern="[A-Za-z0-9_]{3,16}">
+                    <button type="submit" class="btn btn-secondary btn-sm">Grant OP</button>
+                  </form>
+                  <div id="list-ops" class="player-chips"></div>
+                </div>
+
+                <div class="settings-card player-card">
+                  <h3>Banned Players</h3>
+                  <form id="form-ban-add" class="inline-form ban-form">
+                    <input type="text" id="input-ban-name" placeholder="Username" required minlength="3" maxlength="16" pattern="[A-Za-z0-9_]{3,16}">
+                    <input type="text" id="input-ban-reason" placeholder="Reason (optional)">
+                    <button type="submit" class="btn btn-danger btn-sm">Ban</button>
+                  </form>
+                  <div id="list-banned" class="player-chips"></div>
+                </div>
+              </div>
+            </div>
           </div>
 
           <div id="tab-properties" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-properties">
@@ -238,6 +349,7 @@
 
                 <div class="info-kv-list">
                   <div><span class="kv-key">Directory</span><code id="set-dir"></code></div>
+                  <div><span class="kv-key">Disk Size</span><code id="set-dir-size"></code></div>
                   <div><span class="kv-key">Java Binary</span><code id="set-java-path"></code></div>
                 </div>
 
@@ -248,8 +360,8 @@
 
               <div class="settings-card danger-card">
                 <h2>Danger Zone</h2>
-                <p>Permanently removes this server, including its world, configuration, mods, and plugins. Stop the server first.</p>
-                <button type="button" id="btn-delete-server" class="btn btn-danger">Delete Server</button>
+                <p>Permanently deletes this server and <strong>all generated files</strong> — worlds, player data, plugins, mods, logs, <code>server.jar</code>, and auto-launch rules.</p>
+                <button type="button" id="btn-delete-server" class="btn btn-danger">Delete Server &amp; All Files</button>
               </div>
             </div>
           </div>
@@ -257,6 +369,118 @@
       </main>
     </div>
   </div>
+
+  <!-- Set Auto Launch Modal -->
+  <dialog id="modal-autolaunch" class="modal modal-lg" aria-labelledby="autolaunch-title">
+    <div class="modal-card">
+      <div class="modal-header">
+        <div>
+          <h2 id="autolaunch-title">Set Auto Launch</h2>
+          <p class="modal-subtitle">Automatically start a Minecraft server and notify you when it's online or if an error occurs.</p>
+        </div>
+        <button type="button" class="icon-close" data-close-modal="modal-autolaunch" aria-label="Close">&times;</button>
+      </div>
+
+      <div class="modal-body">
+        <div class="auto-mode-switch" role="tablist" aria-label="Auto launch modes">
+          <button type="button" role="tab" id="auto-tab-app" class="auto-mode-btn active" data-auto-mode="app" aria-selected="true">
+            <strong>Launch by App</strong>
+            <span>Start server when you open TLauncher, WhatsApp, or any laptop app</span>
+          </button>
+          <button type="button" role="tab" id="auto-tab-address" class="auto-mode-btn" data-auto-mode="address" aria-selected="false">
+            <strong>Launch by Address</strong>
+            <span>Start server when Minecraft connects to a world/server address</span>
+          </button>
+        </div>
+
+        <label class="field">
+          <span>Target Minecraft Server</span>
+          <select id="auto-server-select"></select>
+        </label>
+
+        <!-- Mode: Launch by App -->
+        <div id="auto-panel-app" class="auto-panel">
+          <div class="field">
+            <div class="field-row">
+              <span>Select an App From This Computer</span>
+              <button type="button" id="btn-refresh-apps" class="chip-btn">Refresh Apps</button>
+            </div>
+            <input type="text" id="auto-app-search" placeholder="Search apps (e.g. TLauncher, WhatsApp, Discord, Chrome)…">
+            <div id="auto-app-list" class="app-picker-list"></div>
+          </div>
+
+          <div class="form-grid">
+            <label class="field">
+              <span>Selected App Name</span>
+              <input type="text" id="auto-app-name" placeholder="e.g. TLauncher">
+            </label>
+            <label class="field">
+              <span>Process / Executable Name</span>
+              <input type="text" id="auto-app-process" placeholder="e.g. tlauncher.exe or whatsapp">
+            </label>
+          </div>
+        </div>
+
+        <!-- Mode: Launch by Address -->
+        <div id="auto-panel-address" class="auto-panel hidden">
+          <label class="field">
+            <span>Minecraft World / Server Address</span>
+            <input type="text" id="auto-address-input" placeholder="localhost:25565">
+            <small class="muted-text">While your server is stopped, MineHost watches this address. When you click <strong>Join</strong> in Minecraft, MineHost wakes up the server and sends you a notification when it's ready.</small>
+          </label>
+          <label class="eula-check">
+            <input type="checkbox" id="auto-wake-on-ping">
+            <span>Also wake server on Multiplayer server-list refresh (ping), not only when joining.</span>
+          </label>
+        </div>
+
+        <div class="auto-options-row">
+          <label class="eula-check grow">
+            <input type="checkbox" id="auto-notify" checked>
+            <span>Send desktop &amp; in-app notifications when triggered, online, or on error.</span>
+          </label>
+          <button type="button" id="btn-add-autolaunch" class="btn btn-primary">Save Auto Launch Rule</button>
+        </div>
+
+        <hr class="divider">
+
+        <label class="verify-toggle-row login-autostart-row">
+          <div>
+            <strong>Start MineHost in background when I log in</strong>
+            <small>Keeps your Auto Launch watchers ready as soon as your computer turns on.</small>
+          </div>
+          <input type="checkbox" id="chk-login-autostart">
+        </label>
+
+        <h3 class="subhead">Active Auto Launch Rules</h3>
+        <div id="autolaunch-rules-list" class="rules-list"></div>
+      </div>
+
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" data-close-modal="modal-autolaunch">Done</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Notifications Modal -->
+  <dialog id="modal-notifications" class="modal modal-sm" aria-labelledby="notif-title">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2 id="notif-title">Notifications</h2>
+        <button type="button" class="icon-close" data-close-modal="modal-notifications" aria-label="Close">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div class="field-row">
+          <span class="muted-text">OS desktop alerts fire automatically for online &amp; error events.</span>
+          <button type="button" id="btn-enable-browser-notif" class="chip-btn">Allow Browser Alerts</button>
+        </div>
+        <div id="notif-history-list" class="notif-list"></div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" data-close-modal="modal-notifications">Close</button>
+      </div>
+    </div>
+  </dialog>
 
   <!-- Create Server Modal -->
   <dialog id="modal-create" class="modal" aria-labelledby="create-title">
@@ -391,15 +615,20 @@
   <dialog id="modal-delete" class="modal modal-sm" aria-labelledby="delete-title">
     <div class="modal-card">
       <div class="modal-header">
-        <h2 id="delete-title">Delete Server?</h2>
+        <h2 id="delete-title">Delete Server &amp; All Files?</h2>
         <button type="button" class="icon-close" data-close-modal="modal-delete" aria-label="Close">&times;</button>
       </div>
       <div class="modal-body">
-        <p>This will permanently delete <strong id="delete-server-name"></strong> and all of its world data, plugins, mods, and logs.</p>
+        <p>This permanently deletes <strong id="delete-server-name"></strong> and <strong>every generated file</strong> (<span id="delete-server-size" class="tabular">0 MB</span>) including worlds, player data, plugins, mods, logs, and auto-launch rules.</p>
+        <code id="delete-server-path" class="delete-path"></code>
+        <label class="eula-check" id="delete-force-row">
+          <input type="checkbox" id="chk-delete-force" checked>
+          <span>Stop the server first if it is currently running.</span>
+        </label>
       </div>
       <div class="modal-footer">
         <button type="button" class="btn btn-secondary" data-close-modal="modal-delete">Cancel</button>
-        <button type="button" id="btn-confirm-delete" class="btn btn-danger">Delete Permanently</button>
+        <button type="button" id="btn-confirm-delete" class="btn btn-danger">Delete Everything</button>
       </div>
     </div>
   </dialog>
