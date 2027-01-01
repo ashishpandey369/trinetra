@@ -6,18 +6,19 @@ import (
 	"runtime"
 )
 
-const AppVersion = "1.0.0"
+const AppVersion = "1.1.0"
 
 // UserAgent is sent on outbound API requests (required by PaperMC Fill v3).
-const UserAgent = "MineHost/" + AppVersion + " (https://github.com/local/minehost)"
+const UserAgent = "MineHost/" + AppVersion + " (https://github.com/ashishpandey369/trinetra)"
 
 // Paths centralizes all MineHost storage directories.
 type Paths struct {
-	DataDir    string
-	ServersDir string
-	JavaDir    string
-	CacheDir   string
-	StateFile  string
+	DataDir        string
+	ServersDir     string
+	JavaDir        string
+	CacheDir       string
+	StateFile      string
+	AutoLaunchFile string
 }
 
 // DefaultDataDir returns the OS-appropriate default directory for MineHost data.
@@ -64,11 +65,12 @@ func NewPaths(dataDir string) (*Paths, error) {
 		return nil, err
 	}
 	p := &Paths{
-		DataDir:    absDir,
-		ServersDir: filepath.Join(absDir, "servers"),
-		JavaDir:    filepath.Join(absDir, "java"),
-		CacheDir:   filepath.Join(absDir, "cache"),
-		StateFile:  filepath.Join(absDir, "servers.json"),
+		DataDir:        absDir,
+		ServersDir:     filepath.Join(absDir, "servers"),
+		JavaDir:        filepath.Join(absDir, "java"),
+		CacheDir:       filepath.Join(absDir, "cache"),
+		StateFile:      filepath.Join(absDir, "servers.json"),
+		AutoLaunchFile: filepath.Join(absDir, "autolaunch.json"),
 	}
 	for _, dir := range []string{p.DataDir, p.ServersDir, p.JavaDir, p.CacheDir} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {

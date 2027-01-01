@@ -1,9 +1,72 @@
 package web
 
 import (
+	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
+	"strings"
 )
+
+// OpenAppWindow launches MineHost in a dedicated desktop app window (Chrome/Edge/Chromium --app mode)
+// when available, falling back gracefully to the user's default browser.
+func OpenAppWindow(url string, preferAppMode bool) error {
+	if preferAppMode {
+		if bin, args := findAppWindowBrowser(url); bin != "" {
+			cmd := exec.Command(bin, args...)
+			if err := cmd.Start(); err == nil {
+				return nil
+			}
+		}
+	}
+	return OpenBrowser(url)
+}
+
+func findAppWindowBrowser(url string) (string, []string) {
+	appArg := "--app=" + url
+	baseArgs := []string{appArg, "--window-size=1240,820"}
+
+	switch runtime.GOOS {
+	case "windows":
+		candidates := []string{
+			filepath.Join(os.Getenv("ProgramFiles(x86)"), `Microsoft\Edge\Application\msedge.exe`),
+			filepath.Join(os.Getenv("ProgramFiles"), `Microsoft\Edge\Application\msedge.exe`),
+			filepath.Join(os.Getenv("ProgramFiles"), `Google\Chrome\Application\chrome.exe`),
+			filepath.Join(os.Getenv("LOCALAPPDATA"), `Google\Chrome\Application\chrome.exe`),
+			filepath.Join(os.Getenv("ProgramFiles"), `BraveSoftware\Brave-Browser\Application\brave.exe`),
+		}
+		for _, p := range candidates {
+			if p != "" {
+				if _, err := os.Stat(p); err == nil {
+					return p, baseArgs
+				}
+			}
+		}
+		for _, name := range []string{"msedge.exe", "chrome.exe", "brave.exe"} {
+			if p, err := exec.LookPath(name); err == nil {
+				return p, baseArgs
+			}
+		}
+	case "linux":
+		for _, name := range []string{"google-chrome", "chromium", "chromium-browser", "microsoft-edge", "brave-browser"} {
+			if p, err := exec.LookPath(name); err == nil {
+				return p, baseArgs
+			}
+		}
+	case "darwin":
+		for _, appPath := range []string{
+			"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+			"/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+			"/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
+		} {
+			if _, err := os.Stat(appPath); err == nil {
+				return appPath, baseArgs
+			}
+		}
+	}
+	return "", nil
+}
 
 // OpenBrowser opens the given URL in the user's default web browser.
 func OpenBrowser(url string) error {
@@ -31,4 +94,65 @@ func OpenFolder(path string) error {
 		cmd = exec.Command("xdg-open", path)
 	}
 	return cmd.Start()
+}
+
+// InstallDesktopShortcut creates a proper app launcher entry on Linux (~/.local/share/applications)
+// or a Desktop + Start Menu shortcut on Windows.
+func InstallDesktopShortcut() (string, error) {
+	exe, err := os.Executable()
+	if err != nil {
+		return "", err
+	}
+	exe, _ = filepath.Abs(exe)
+
+	switch runtime.GOOS {
+	case "linux":
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", err
+		}
+		appDir := filepath.Join(home, ".local", "share", "applications")
+		if err := os.MkdirAll(appDir, 0o755); err != nil {
+			return "", err
+		}
+		desktopFile := filepath.Join(appDir, "minehost.desktop")
+		content := fmt.Sprintf(`[Desktop Entry]
+Type=Application
+Name=MineHost
+GenericName=Minecraft Server Studio
+Comment=Host Vanilla, Paper, and Fabric Minecraft servers locally
+Exec="%s"
+Terminal=false
+Categories=Game;Utility;Network;
+StartupNotify=true
+`, exe)
+		if err := os.WriteFile(desktopFile, []byte(content), 0o755); err != nil {
+			return "", err
+		}
+		return desktopFile, nil
+
+	case "windows":
+		psExe := strings.ReplaceAll(exe, "'", "''")
+		psWorkDir := strings.ReplaceAll(filepath.Dir(exe), "'", "''")
+		script := fmt.Sprintf(`
+$ws = New-Object -ComObject WScript.Shell
+$desktop = [Environment]::GetFolderPath('Desktop')
+$startMenu = Join-Path ([Environment]::GetFolderPath('Programs')) 'MineHost.lnk'
+foreach ($target in @((Join-Path $desktop 'MineHost.lnk'), $startMenu)) {
+  $sc = $ws.CreateShortcut($target)
+  $sc.TargetPath = '%s'
+  $sc.WorkingDirectory = '%s'
+  $sc.Description = 'MineHost — Minecraft Server Studio'
+  $sc.Save()
+}
+`, psExe, psWorkDir)
+		cmd := exec.Command("powershell", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", script)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			return "", fmt.Errorf("create Windows shortcut: %w (%s)", err, strings.TrimSpace(string(out)))
+		}
+		return "Desktop and Start Menu (MineHost.lnk)", nil
+
+	default:
+		return "", fmt.Errorf("shortcut installation is supported on Windows and Linux")
+	}
 }
