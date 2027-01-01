@@ -137,6 +137,7 @@ func NewHandler(
 	h.mux.HandleFunc("PUT /api/servers/{id}/sync", h.handleSyncPut)
 	h.mux.HandleFunc("POST /api/servers/{id}/sync/push", h.handleSyncPush)
 	h.mux.HandleFunc("POST /api/servers/{id}/sync/pull", h.handleSyncPull)
+	h.mux.HandleFunc("POST /api/servers/{id}/sync/test", h.handleSyncTest)
 	h.mux.HandleFunc("GET /api/servers/{id}/sync/export", h.handleSyncExport)
 	h.mux.HandleFunc("POST /api/servers/{id}/sync/import", h.handleSyncImport)
 	h.mux.HandleFunc("GET /api/servers/{id}/logs/stream", h.handleLogsStream)
@@ -850,6 +851,23 @@ func (h *Handler) handleSyncPull(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 	writeJSON(w, http.StatusAccepted, map[string]string{"status": "pulling"})
+}
+
+func (h *Handler) handleSyncTest(w http.ResponseWriter, r *http.Request) {
+	if h.syncMgr == nil {
+		writeError(w, http.StatusServiceUnavailable, "world sync unavailable")
+		return
+	}
+	var cfg worldsync.Config
+	var override *worldsync.Config
+	if err := json.NewDecoder(r.Body).Decode(&cfg); err == nil && cfg.Provider != "" {
+		override = &cfg
+	}
+	if err := h.syncMgr.TestConnection(r.Context(), r.PathValue("id"), override); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ok", "message": "Connection successful! Read & write verified."})
 }
 
 func (h *Handler) handleSyncExport(w http.ResponseWriter, r *http.Request) {
