@@ -1673,6 +1673,79 @@ input:focus, select:focus, textarea:focus, button:focus-visible {
 .sidebar-cloud-dot.connected { background: #34d399; }
 .sidebar-cloud-dot.disconnected { background: #ef4444; }
 
+/* 1-Click Go Online Button (Red when off, Green when online) */
+.btn-go-online {
+  color: #fff;
+  border: 1px solid transparent;
+  font-weight: 700;
+}
+
+.btn-go-online.offline {
+  background: #dc2626;
+  border-color: rgba(248, 113, 113, 0.5);
+}
+
+.btn-go-online.offline:hover {
+  background: #b91c1c;
+}
+
+.btn-go-online.online {
+  background: #059669;
+  border-color: rgba(110, 231, 183, 0.5);
+}
+
+.btn-go-online.online:hover {
+  background: #047857;
+}
+
+.go-online-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #fecaca;
+}
+
+.btn-go-online.online .go-online-dot {
+  background: #a7f3d0;
+  box-shadow: 0 0 0 3px rgba(167, 243, 208, 0.3);
+}
+
+.share-addr-card {
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid rgba(16, 185, 129, 0.45);
+  background: rgba(16, 185, 129, 0.12);
+  margin-bottom: 12px;
+}
+
+.share-addr-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 4px;
+  flex-wrap: wrap;
+}
+
+.share-addr-row code {
+  font-size: 14px;
+  font-weight: 700;
+  color: #6ee7b7;
+  word-break: break-all;
+}
+
+.share-details-box textarea {
+  width: 100%;
+  resize: vertical;
+  font-size: 12.5px;
+  line-height: 1.45;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-input);
+  color: var(--text);
+}
+
 .btn:disabled {
   opacity: 0.5;
   cursor: not-allowed;

@@ -1690,6 +1690,149 @@
     }
   }
 
+  // --- 1-Click Go Online Modal ---
+  function buildJoinDetailsText(srv, addr) {
+    const name = srv ? srv.name : 'Minecraft Server';
+    const ver = srv ? srv.mcVersion : '(match host version)';
+    const joinAddr = addr || (srv?.joinLan || srv?.joinLocal || 'localhost:25565');
+    return [
+      `Join my Minecraft server: ${name}`,
+      `Version: ${ver} (must match exact version!)`,
+      `Server Address: ${joinAddr}`,
+      ``,
+      `How to join (in TLauncher / Minecraft):`,
+      `1. Select Minecraft version ${ver} and click Enter the game`,
+      `2. Click Multiplayer`,
+      `3. Click Add Server`,
+      `4. Paste Server Address: ${joinAddr}`,
+      `5. Click Done -> double-click to Join!`,
+    ].join('\n');
+  }
+
+  function syncGoOnlineUI(pl) {
+    state.playitStatus = pl || {};
+    const running = Boolean(pl?.running);
+    const addr = pl?.publicAddr || '';
+    const srv = getSelectedServer();
+
+    const headerBtn = $('btn-go-online');
+    const headerLabel = $('go-online-label');
+    const shareBtn = $('btn-share-join');
+    if (headerBtn && headerLabel) {
+      headerBtn.classList.toggle('online', running);
+      headerBtn.classList.toggle('offline', !running);
+      headerLabel.textContent = running ? 'Online' : 'Go Online';
+    }
+    if (shareBtn) {
+      shareBtn.classList.toggle('hidden', !running);
+    }
+
+    const modal = $('modal-go-online');
+    if (!modal) return;
+    const statusLine = $('go-online-status-line');
+    const offPanel = $('go-online-off-panel');
+    const onPanel = $('go-online-on-panel');
+    const stopBtn = $('btn-go-online-stop');
+    const claimWrap = $('go-online-claim-wrap');
+    const startBtn = $('btn-go-online-start');
+
+    $('go-online-port').textContent = String(srv ? srv.port : 25565);
+    offPanel.classList.toggle('hidden', running);
+    onPanel.classList.toggle('hidden', !running);
+    stopBtn.classList.toggle('hidden', !running);
+
+    if (pl?.installing) {
+      statusLine.className = 'update-status-line';
+      statusLine.textContent = 'Downloading playit.gg tunnel agent (one-time setup)…';
+      startBtn.disabled = true;
+      startBtn.textContent = 'Setting up…';
+    } else if (running) {
+      startBtn.disabled = false;
+      startBtn.textContent = 'Start — Go Online';
+      if (addr) {
+        statusLine.className = 'update-status-line available';
+        statusLine.textContent = `ONLINE! Friends can join right now at ${addr}`;
+        claimWrap.classList.add('hidden');
+      } else if (pl?.claimUrl) {
+        statusLine.className = 'update-status-line';
+        statusLine.textContent = 'Almost done! Click "Open Claim Link" below once to finish setup.';
+        claimWrap.classList.remove('hidden');
+        $('go-online-claim-link').href = pl.claimUrl;
+      } else {
+        statusLine.className = 'update-status-line';
+        statusLine.textContent = 'Tunnel started — waiting for your public address…';
+        claimWrap.classList.add('hidden');
+      }
+      const displayAddr = addr || (srv?.joinLan || srv?.joinLocal || 'Waiting for address…');
+      $('go-online-addr-text').textContent = displayAddr;
+      $('go-online-details-text').value = buildJoinDetailsText(srv, addr || '');
+    } else {
+      startBtn.disabled = false;
+      startBtn.textContent = 'Start — Go Online';
+      if (pl?.lastError) {
+        statusLine.className = 'update-status-line error';
+        statusLine.textContent = pl.lastError;
+      } else {
+        statusLine.className = 'update-status-line';
+        statusLine.textContent = 'Server is currently offline for outside friends. Click Start to go online!';
+      }
+    }
+  }
+
+  async function refreshGoOnlineStatus() {
+    try {
+      const data = await api('/api/internet/status');
+      syncGoOnlineUI(data.playit || {});
+      return data.playit || {};
+    } catch (_) {
+      return state.playitStatus || {};
+    }
+  }
+
+  async function openGoOnlineModal() {
+    $('modal-go-online').showModal();
+    await refreshGoOnlineStatus();
+    if (state.goOnlinePollTimer) clearInterval(state.goOnlinePollTimer);
+    state.goOnlinePollTimer = setInterval(() => {
+      if ($('modal-go-online').open) {
+        refreshGoOnlineStatus();
+      } else {
+        clearInterval(state.goOnlinePollTimer);
+        state.goOnlinePollTimer = null;
+      }
+    }, 1500);
+  }
+
+  async function startGoOnlineOneClick() {
+    const startBtn = $('btn-go-online-start');
+    startBtn.disabled = true;
+    startBtn.textContent = 'Starting…';
+    try {
+      let pl = await refreshGoOnlineStatus();
+      if (!pl.installed) {
+        $('go-online-status-line').textContent = 'Installing playit.gg (one-time download)…';
+        await api('/api/internet/playit/install', { method: 'POST' });
+        for (let i = 0; i < 60; i++) {
+          await new Promise((r) => setTimeout(r, 1000));
+          pl = await refreshGoOnlineStatus();
+          if (pl.installed) break;
+          if (pl.lastError) throw new Error(pl.lastError);
+        }
+      }
+      if (!pl.running) {
+        await api('/api/internet/playit/start', { method: 'POST' });
+        toast('Going online! Your join details will appear right here.', 'success');
+      }
+      await refreshGoOnlineStatus();
+    } catch (err) {
+      toast(`Could not go online: ${err.message}`, 'error');
+      $('go-online-status-line').className = 'update-status-line error';
+      $('go-online-status-line').textContent = err.message;
+      startBtn.disabled = false;
+      startBtn.textContent = 'Start — Go Online';
+    }
+  }
+
   // --- Easy Internet Play (UPnP / playit.gg) ---
   async function openInternetModal() {
     const srv = getSelectedServer();
@@ -1761,6 +1904,7 @@
       if (pl.claimUrl) $('playit-claim-link').href = pl.claimUrl;
       $('playit-addr-row').classList.toggle('hidden', !pl.publicAddr);
       if (pl.publicAddr) $('playit-addr-text').textContent = pl.publicAddr;
+      syncGoOnlineUI(pl);
     } catch (_) {}
   }
 
@@ -1922,6 +2066,29 @@
 
   function bindEvents() {
     $('btn-new-server').addEventListener('click', openCreateModal);
+    $('btn-go-online').addEventListener('click', openGoOnlineModal);
+    $('btn-go-online-start').addEventListener('click', startGoOnlineOneClick);
+    $('btn-go-online-stop').addEventListener('click', async () => {
+      try {
+        await api('/api/internet/playit/stop', { method: 'POST' });
+        toast('Server is now offline for outside friends.', 'info');
+        await refreshGoOnlineStatus();
+      } catch (err) {
+        toast(err.message, 'error');
+      }
+    });
+    $('btn-go-online-copy-addr').addEventListener('click', () => {
+      const addr = $('go-online-addr-text').textContent.trim();
+      if (addr && !addr.startsWith('Waiting')) copyText(addr, 'Server address copied!');
+    });
+    const copyAllJoinDetails = () => {
+      const srv = getSelectedServer();
+      const addr = state.playitStatus?.publicAddr || '';
+      const txt = buildJoinDetailsText(srv, addr);
+      copyText(txt, 'Joining details copied! Paste & send to your friend.');
+    };
+    $('btn-go-online-copy-details').addEventListener('click', copyAllJoinDetails);
+    $('btn-share-join').addEventListener('click', copyAllJoinDetails);
     $('btn-empty-create').addEventListener('click', openCreateModal);
     $('srv-cloud-badge').addEventListener('click', () => {
       switchTab('sync');
@@ -2910,6 +3077,7 @@
       if (savedId) state.selectedId = savedId;
     } catch (_) {}
     await refreshServers();
+    await refreshGoOnlineStatus();
     try {
       const savedTab = localStorage.getItem('minehost.activeTab');
       if (savedTab && state.selectedId && document.getElementById(`tab-${savedTab}`)) {
@@ -2925,6 +3093,9 @@
       pollNotifications(false);
       if (state.activeTab === 'players' && state.selectedId && tickCount % 3 === 0) {
         loadPlayers(state.selectedId);
+      }
+      if (tickCount % 2 === 0 && !($('modal-go-online')?.open)) {
+        refreshGoOnlineStatus();
       }
       if (state.selectedId) {
         api(`/api/servers/${encodeURIComponent(state.selectedId)}/sync?remote=false`)

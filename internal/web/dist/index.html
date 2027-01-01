@@ -171,6 +171,13 @@
             </div>
 
             <div class="detail-controls">
+              <button type="button" id="btn-go-online" class="btn btn-go-online offline" title="Make your server joinable by friends on any Wi-Fi">
+                <span class="go-online-dot"></span>
+                <span id="go-online-label">Go Online</span>
+              </button>
+              <button type="button" id="btn-share-join" class="btn btn-secondary hidden" title="Copy ready-to-send joining details for friends">
+                Copy Joining Details
+              </button>
               <button type="button" id="btn-srv-autolaunch" class="btn btn-secondary">Set Auto Launch</button>
               <button type="button" id="btn-start" class="btn btn-success">Start</button>
               <button type="button" id="btn-stop" class="btn btn-warning hidden">Stop</button>
@@ -801,6 +808,56 @@
       </main>
     </div>
   </div>
+
+  <!-- 1-Click Go Online & Share Joining Details Popup -->
+  <dialog id="modal-go-online" class="modal" aria-labelledby="go-online-title">
+    <div class="modal-card">
+      <div class="modal-header">
+        <div>
+          <h2 id="go-online-title">Go Online (Play With Friends Anywhere)</h2>
+          <p class="modal-subtitle">Works on any Wi-Fi, mobile hotspot, or ISP — no router setup needed.</p>
+        </div>
+        <button type="button" class="icon-close" data-close-modal="modal-go-online" aria-label="Close">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div id="go-online-status-line" class="update-status-line">Server is currently offline for outside friends. Click <strong>Start</strong> to go online!</div>
+
+        <!-- Shown before tunnel is started -->
+        <div id="go-online-off-panel" class="go-online-panel">
+          <p class="muted-text" style="margin:0 0 12px">Clicking <strong>Start</strong> automatically sets up the free <strong>playit.gg</strong> tunnel (if not installed yet) and creates a public address your friends can join from TLauncher or Minecraft.</p>
+          <button type="button" id="btn-go-online-start" class="btn btn-success btn-lg" style="width:100%">Start — Go Online</button>
+        </div>
+
+        <!-- Shown while starting / online -->
+        <div id="go-online-on-panel" class="go-online-panel hidden">
+          <div id="go-online-claim-wrap" class="hidden" style="margin-bottom:12px">
+            <p class="muted-text" style="margin:0 0 6px"><strong>One-time step:</strong> Click below to claim your free permanent tunnel address in your browser (select <em>Minecraft Java</em> → port <code id="go-online-port">25565</code>).</p>
+            <a id="go-online-claim-link" href="#" target="_blank" rel="noopener noreferrer" class="btn btn-warning" style="width:100%">Open Claim Link (One-Time Setup)</a>
+          </div>
+
+          <div class="share-addr-card">
+            <span class="copy-label">Friend Join Address</span>
+            <div class="share-addr-row">
+              <code id="go-online-addr-text">Waiting for tunnel address…</code>
+              <button type="button" id="btn-go-online-copy-addr" class="btn btn-secondary btn-sm">Copy Address</button>
+            </div>
+          </div>
+
+          <div class="share-details-box">
+            <div class="field-row" style="margin-bottom:6px">
+              <strong>Share Joining Details (Send to Friends)</strong>
+              <button type="button" id="btn-go-online-copy-details" class="btn btn-primary btn-sm">Copy All Details</button>
+            </div>
+            <textarea id="go-online-details-text" rows="9" readonly spellcheck="false"></textarea>
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer" style="justify-content:space-between">
+        <button type="button" id="btn-go-online-stop" class="btn btn-danger hidden">Go Offline</button>
+        <button type="button" class="btn btn-secondary" data-close-modal="modal-go-online">Close</button>
+      </div>
+    </div>
+  </dialog>
 
   <!-- Easy Internet Play Modal (UPnP / playit.gg / Firewall) -->
   <dialog id="modal-internet" class="modal modal-lg" aria-labelledby="internet-title">
