@@ -125,6 +125,7 @@ func NewHandler(
 	h.mux.HandleFunc("GET /api/servers/{id}/players", h.handlePlayersGet)
 	h.mux.HandleFunc("POST /api/servers/{id}/players/{action}", h.handlePlayerAction)
 	h.mux.HandleFunc("PUT /api/servers/{id}/verification", h.handleVerificationPut)
+	h.mux.HandleFunc("POST /api/servers/{id}/fix-auth", h.handleServerFixAuth)
 	h.mux.HandleFunc("GET /api/servers/{id}/logs/stream", h.handleLogsStream)
 
 	distSub, err := fs.Sub(staticFS, "dist")
@@ -734,16 +735,33 @@ func (h *Handler) handleVerificationPut(w http.ResponseWriter, r *http.Request) 
 		OnlineMode           *bool `json:"onlineMode"`
 		WhitelistEnabled     *bool `json:"whitelistEnabled"`
 		EnforceSecureProfile *bool `json:"enforceSecureProfile"`
+		Restart              bool  `json:"restart"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid JSON body")
 		return
 	}
-	if err := h.serverMgr.UpdateVerification(r.PathValue("id"), body.OnlineMode, body.WhitelistEnabled, body.EnforceSecureProfile); err != nil {
+	id := r.PathValue("id")
+	if err := h.serverMgr.UpdateVerification(id, body.OnlineMode, body.WhitelistEnabled, body.EnforceSecureProfile); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	if body.Restart && h.serverMgr.IsRunning(id) {
+		_ = h.serverMgr.Restart(id)
+	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "saved"})
+}
+
+func (h *Handler) handleServerFixAuth(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if err := h.serverMgr.SwitchOfflineAndRestart(id); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if h.notifier != nil {
+		h.notifier.Emit("info", "Switching to Offline Mode", "Set online-mode=false & enforce-secure-profile=false and restarting server…", id)
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "restarting"})
 }
 
 func (h *Handler) handleLogsStream(w http.ResponseWriter, r *http.Request) {
