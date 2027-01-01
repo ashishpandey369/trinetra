@@ -69,6 +69,7 @@ type View struct {
 	HasServerJar     bool     `json:"hasServerJar"`
 	OnlineMode       bool     `json:"onlineMode"`
 	WhitelistEnabled bool     `json:"whitelistEnabled"`
+	AuthErrorHint    string   `json:"authErrorHint,omitempty"`
 	Stats            Stats    `json:"stats"`
 }
 
@@ -80,18 +81,20 @@ type CreateRequest struct {
 	MemoryMB     int                `json:"memoryMB"`
 	Port         int                `json:"port"`
 	EULAAccepted bool               `json:"eulaAccepted"`
+	OnlineMode   *bool              `json:"onlineMode,omitempty"`
 	MOTD         string             `json:"motd"`
 }
 
 type managedServer struct {
-	cfg          Config
-	dir          string
-	status       Status
-	setupPhase   string
-	setupBytes   int64
-	setupTotal   int64
-	errorMessage string
-	startedAt    *time.Time
+	cfg           Config
+	dir           string
+	status        Status
+	setupPhase    string
+	setupBytes    int64
+	setupTotal    int64
+	errorMessage  string
+	authErrorHint string
+	startedAt     *time.Time
 	cmd           *exec.Cmd
 	stdin         io.WriteCloser
 	console       *ConsoleBuffer
@@ -228,8 +231,9 @@ func (m *Manager) buildViewLocked(ms *managedServer, localIPs []string) View {
 		SetupBytes:   ms.setupBytes,
 		SetupTotal:   ms.setupTotal,
 		ErrorMessage: ms.errorMessage,
-		LocalIPs:     localIPs,
-		JoinLocal:    fmt.Sprintf("localhost:%d", port),
+		LocalIPs:      localIPs,
+		JoinLocal:     fmt.Sprintf("localhost:%d", port),
+		AuthErrorHint: ms.authErrorHint,
 	}
 	if len(localIPs) > 0 {
 		v.JoinLAN = fmt.Sprintf("%s:%d", localIPs[0], port)
@@ -360,12 +364,16 @@ func (m *Manager) Create(req CreateRequest) (View, error) {
 	view := m.buildViewLocked(ms, ips)
 	m.mu.Unlock()
 
+	onlineMode := true
+	if req.OnlineMode != nil {
+		onlineMode = *req.OnlineMode
+	}
 	ms.console.Append("SYSTEM", fmt.Sprintf("Creating server '%s' (%s %s)…", req.Name, req.Type, req.MCVersion))
-	go m.installServerAsync(ms, req.MOTD)
+	go m.installServerAsync(ms, req.MOTD, onlineMode)
 	return view, nil
 }
 
-func (m *Manager) installServerAsync(ms *managedServer, motd string) {
+func (m *Manager) installServerAsync(ms *managedServer, motd string, onlineMode bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
 	defer cancel()
 
@@ -433,6 +441,12 @@ func (m *Manager) installServerAsync(ms *managedServer, motd string) {
 		motd = ms.cfg.Name
 	}
 	props := DefaultProperties(motd, ms.cfg.Port)
+	if !onlineMode {
+		props["online-mode"] = "false"
+		props["enforce-secure-profile"] = "false"
+	} else {
+		props["online-mode"] = "true"
+	}
 	if err := WriteProperties(ms.dir, props); err != nil {
 		fail(fmt.Errorf("write server.properties: %w", err))
 		return
@@ -450,6 +464,7 @@ func (m *Manager) installServerAsync(ms *managedServer, motd string) {
 	ms.setupPhase = ""
 	ms.setupBytes = 0
 	ms.setupTotal = 0
+	ms.authErrorHint = ""
 	ms.errorMessage = ""
 	_ = m.saveStateLocked()
 	m.mu.Unlock()
@@ -610,6 +625,7 @@ func (m *Manager) Start(id string) error {
 	ms.setupPhase = ""
 	ms.setupBytes = 0
 	ms.setupTotal = 0
+	ms.authErrorHint = ""
 
 	args := []string{
 		fmt.Sprintf("-Xms%dM", min(ms.cfg.MemoryMB, max(512, ms.cfg.MemoryMB/2))),
@@ -678,7 +694,23 @@ func (m *Manager) Start(id string) error {
 			ms.console.Append(level, line)
 			m.mu.Lock()
 			ms.trackPlayerAndTPS(line)
+			authAlert := false
+			lowerLine := strings.ToLower(line)
+			if strings.Contains(lowerLine, "failed to verify username") ||
+				strings.Contains(lowerLine, "unverified username") ||
+				strings.Contains(lowerLine, "invalid signature for profile public key") ||
+				strings.Contains(lowerLine, "missing profile public key") {
+				if ms.authErrorHint == "" {
+					authAlert = true
+				}
+				ms.authErrorHint = "Connection failed: Unable to verify username! If joining from TLauncher or an offline launcher, click \"Switch to Offline Mode & Restart\" below."
+			}
+			srvName := ms.cfg.Name
+			srvID := ms.cfg.ID
 			m.mu.Unlock()
+			if authAlert {
+				m.emitEvent("warn", "Unable to Verify Player", fmt.Sprintf("%s rejected a login (online-mode=true). Open MineHost to switch to Offline Mode if using TLauncher.", srvName), srvID)
+			}
 			if strings.Contains(line, "Done (") && strings.Contains(line, "! For help, type \"help\"") {
 				var notifyName, notifyID string
 				var notifyPort int

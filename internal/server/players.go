@@ -82,11 +82,16 @@ func readVerificationDir(dir string) VerificationInfo {
 	}
 }
 
-// UpdateVerification updates online-mode / white-list / enforce-secure-profile and reloads whitelist when running.
+// UpdateVerification updates online-mode / white-list / enforce-secure-profile,
+// clears any auth error banner when switching offline, and reloads whitelist when running.
 func (m *Manager) UpdateVerification(id string, onlineMode, whitelistOn, enforceSecure *bool) error {
 	updates := make(map[string]string)
 	if onlineMode != nil {
 		updates["online-mode"] = boolStr(*onlineMode)
+		// Automatically disable enforce-secure-profile for offline/TLauncher mode unless explicitly passed.
+		if !*onlineMode && enforceSecure == nil {
+			updates["enforce-secure-profile"] = "false"
+		}
 	}
 	if whitelistOn != nil {
 		updates["white-list"] = boolStr(*whitelistOn)
@@ -100,6 +105,13 @@ func (m *Manager) UpdateVerification(id string, onlineMode, whitelistOn, enforce
 	if err := m.WriteProperties(id, updates); err != nil {
 		return err
 	}
+	if onlineMode != nil {
+		m.mu.Lock()
+		if ms, ok := m.servers[id]; ok {
+			ms.authErrorHint = ""
+		}
+		m.mu.Unlock()
+	}
 	if whitelistOn != nil && m.IsRunning(id) {
 		if *whitelistOn {
 			_ = m.SendCommand(id, "whitelist on")
@@ -107,6 +119,19 @@ func (m *Manager) UpdateVerification(id string, onlineMode, whitelistOn, enforce
 			_ = m.SendCommand(id, "whitelist off")
 		}
 		_ = m.SendCommand(id, "whitelist reload")
+	}
+	return nil
+}
+
+// SwitchOfflineAndRestart disables online-mode & enforce-secure-profile for TLauncher/offline play
+// and restarts the server cleanly if it is running.
+func (m *Manager) SwitchOfflineAndRestart(id string) error {
+	off := false
+	if err := m.UpdateVerification(id, &off, nil, &off); err != nil {
+		return err
+	}
+	if m.IsRunning(id) {
+		return m.Restart(id)
 	}
 	return nil
 }
