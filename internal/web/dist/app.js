@@ -1018,6 +1018,14 @@
       ? `${new Date(srv.lastSavedAt).toLocaleString()} (auto-flushes every 1 min while running)`
       : 'Waiting for first save (auto-flushes every 1 min while running)';
     $('set-dir-size').textContent = formatBytes(srv.dirSizeBytes);
+    if ($('set-cloud-freq-tip')) {
+      const mb = (srv.dirSizeBytes || 0) / (1024 * 1024);
+      let rec = '1–5 min';
+      if (mb > 150) rec = '15–30 min';
+      else if (mb > 50) rec = '10–15 min';
+      else if (mb > 25) rec = '5–10 min';
+      $('set-cloud-freq-tip').textContent = `Current size: ${mb.toFixed(1)} MB · Recommended: ${rec}. Larger maps require more minutes for lag-free play.`;
+    }
     $('set-java-path').textContent = srv.javaPath || `Auto (Java ${srv.javaMajor})`;
   }
 
@@ -2711,6 +2719,21 @@
           .catch(() => {});
       }
     }, 2000);
+    // Fast local-only check (<1s, zero network) so pressing X in game pops up the progress bar immediately!
+    state.localPushWatchTimer = setInterval(() => {
+      if (!state.selectedId || state.pushPollTimer) return;
+      api(`/api/servers/${encodeURIComponent(state.selectedId)}/sync?remote=false`)
+        .then((v) => {
+          if (v.busy) {
+            state.dismissedPushBanner = false;
+            updateCloudProgressUI(v);
+            pollCloudPushProgress(state.selectedId);
+          } else if (state.cloudPushActive) {
+            updateCloudProgressUI(v);
+          }
+        })
+        .catch(() => {});
+    }, 700);
     setTimeout(() => checkForUpdates(true), 2500);
   }
 

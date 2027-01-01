@@ -571,7 +571,7 @@
                   <label class="verify-toggle-row">
                     <div>
                       <strong>Periodic Cloud Auto-Backup (while playing)</strong>
-                      <small>MineHost already runs <code>save-all</code> every <strong>1 minute</strong> locally. Pick how often to also upload a snapshot to the cloud (1 min is best for small worlds only).</small>
+                      <small>Select frequency based on your <strong>map size</strong> — larger maps require a longer interval (10–30 min) for smooth, lag-free gameplay. Use 1 min only for small worlds. Local <code>save-all</code> already runs every <strong>1 minute</strong>.</small>
                     </div>
                     <select id="sync-backup-interval" style="width:auto;min-width:170px">
                       <option value="0">Off (push on close only)</option>
@@ -702,6 +702,7 @@
                       <option value="15">Every 15 min</option>
                       <option value="30">Every 30 min</option>
                     </select>
+                    <small id="set-cloud-freq-tip" class="muted-text">Select frequency based on your map size — larger maps require longer intervals (10–30 min) for smooth, lag-free gameplay.</small>
                   </label>
                   <div class="field">
                     <span>Last Cloud Save</span>

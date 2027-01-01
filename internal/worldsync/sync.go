@@ -112,6 +112,7 @@ type Manager struct {
 	store    storeData
 	busy     map[string]string
 	progress map[string]syncProgress
+	queued   map[string]bool
 	hb       map[string]*hbState
 	stopCh   chan struct{}
 }
@@ -128,6 +129,7 @@ func NewManager(stateFile, cacheDir string, hooks ServerHooks, notifier *notify.
 		},
 		busy:     make(map[string]string),
 		progress: make(map[string]syncProgress),
+		queued:   make(map[string]bool),
 		hb:       make(map[string]*hbState),
 	}
 	if err := m.load(); err != nil {
@@ -731,10 +733,59 @@ func (m *Manager) AutoPushOnAppClose(serverID string) error {
 		m.emit("info", "World Push Skipped", "Friends are still playing on your server — leaving it running.", serverID)
 		return nil
 	}
-	m.emit("warn", "Saving & Pushing World…", "Do NOT shut down or sleep your laptop yet — uploading your latest world to the cloud.", serverID)
+	m.mu.Lock()
+	if m.queued[serverID] {
+		m.mu.Unlock()
+		return nil // Already queued for final push.
+	}
+	m.queued[serverID] = true
+	wasBusy := m.busy[serverID] != ""
+	// Flag warning immediately so the UI shows the progress bar popup within <1 second!
+	if wasBusy {
+		p := m.progress[serverID]
+		p.warning = true
+		m.progress[serverID] = p
+	} else {
+		m.busy[serverID] = "Game closed — queued to push world to Cloud…"
+		m.progress[serverID] = syncProgress{
+			phase:   "Game closed — queued to push world to Cloud…",
+			pct:     2,
+			warning: true,
+		}
+	}
+	m.mu.Unlock()
+	defer func() {
+		m.mu.Lock()
+		delete(m.queued, serverID)
+		m.mu.Unlock()
+	}()
+
+	m.emit("warn", "Saving & Pushing World…", "Do NOT shut down or sleep your laptop yet — queued to upload your latest world to the cloud.", serverID)
+
+	// Wait cleanly if a periodic background backup is currently finishing so we never drop the final push.
+	if wasBusy {
+		deadline := time.Now().Add(2 * time.Minute)
+		for time.Now().Before(deadline) {
+			m.mu.Lock()
+			stillBusy := m.busy[serverID] != ""
+			m.mu.Unlock()
+			if !stillBusy {
+				break
+			}
+			time.Sleep(200 * time.Millisecond)
+		}
+	}
+
+	// Clear placeholder queued label right before ReleaseAndPush takes ownership of busy[].
+	m.mu.Lock()
+	if strings.HasPrefix(m.busy[serverID], "Game closed — queued") {
+		delete(m.busy, serverID)
+	}
+	m.mu.Unlock()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
-	_, err := m.ReleaseAndPush(ctx, serverID, "TLauncher closed")
+	_, err := m.ReleaseAndPush(ctx, serverID, "Game / TLauncher closed")
 	return err
 }
 
