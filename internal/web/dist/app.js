@@ -402,29 +402,41 @@
   }
 
   // --- Players & Verification ---
+  function applyVerificationInfo(info) {
+    $('verify-online-mode').checked = Boolean(info.onlineMode);
+    $('verify-whitelist').checked = Boolean(info.whitelistEnabled);
+    $('verify-secure-profile').checked = Boolean(info.enforceSecureProfile);
+    $('verify-offline-warning').classList.toggle('hidden', Boolean(info.onlineMode));
+
+    const wl = info.whitelist || [];
+    const ops = info.ops || [];
+    const banned = info.banned || [];
+
+    $('whitelist-count').textContent = String(wl.length);
+    $('ops-count').textContent = String(ops.length);
+    $('banned-count').textContent = String(banned.length);
+
+    renderPlayerList('list-whitelist', wl, 'whitelist-remove', 'Remove', 'No whitelisted players yet.');
+    renderPlayerList('list-ops', ops, 'deop', 'Revoke OP', 'No admins (OPs) yet.');
+    renderPlayerList('list-banned', banned, 'pardon', 'Unban', 'No banned players.');
+  }
+
   async function loadPlayers(serverId) {
     try {
       const info = await api(`/api/servers/${encodeURIComponent(serverId)}/players`);
-      $('verify-online-mode').checked = Boolean(info.onlineMode);
-      $('verify-whitelist').checked = Boolean(info.whitelistEnabled);
-      $('verify-secure-profile').checked = Boolean(info.enforceSecureProfile);
-      $('verify-offline-warning').classList.toggle('hidden', Boolean(info.onlineMode));
-
-      renderPlayerList('list-whitelist', info.whitelist || [], 'whitelist-remove', 'Remove');
-      renderPlayerList('list-ops', info.ops || [], 'deop', 'Revoke OP');
-      renderPlayerList('list-banned', info.banned || [], 'pardon', 'Unban');
+      applyVerificationInfo(info);
     } catch (err) {
       toast(`Failed to load player lists: ${err.message}`, 'error');
     }
   }
 
-  function renderPlayerList(containerId, entries, removeAction, removeLabel) {
+  function renderPlayerList(containerId, entries, removeAction, removeLabel, emptyText) {
     const box = $(containerId);
     box.replaceChildren();
     if (entries.length === 0) {
       const empty = document.createElement('p');
-      empty.className = 'muted-text';
-      empty.textContent = 'None yet.';
+      empty.className = 'player-empty';
+      empty.textContent = emptyText;
       box.appendChild(empty);
       return;
     }
@@ -433,14 +445,22 @@
       row.className = 'player-row';
 
       const info = document.createElement('div');
+      info.className = 'player-row-info';
+
       const name = document.createElement('strong');
+      name.className = 'player-row-name';
       name.textContent = p.name;
       info.appendChild(name);
-      if (p.reason) {
-        const reason = document.createElement('div');
-        reason.className = 'muted-label';
-        reason.textContent = p.reason;
-        info.appendChild(reason);
+
+      const metaParts = [];
+      if (p.reason) metaParts.push(p.reason);
+      if (p.uuid) metaParts.push(p.uuid.slice(0, 13) + '…');
+      if (metaParts.length > 0) {
+        const meta = document.createElement('span');
+        meta.className = 'player-row-meta';
+        meta.textContent = metaParts.join(' · ');
+        meta.title = p.uuid || p.reason || '';
+        info.appendChild(meta);
       }
 
       const actions = document.createElement('div');
@@ -459,16 +479,21 @@
 
   async function runPlayerAction(action, username, reason) {
     const srv = getSelectedServer();
-    if (!srv) return;
+    if (!srv) return false;
     try {
-      await api(`/api/servers/${encodeURIComponent(srv.id)}/players/${encodeURIComponent(action)}`, {
+      const info = await api(`/api/servers/${encodeURIComponent(srv.id)}/players/${encodeURIComponent(action)}`, {
         method: 'POST',
         body: JSON.stringify({ username, reason }),
       });
-      toast(`Updated player "${username}" (${action})`, 'success');
-      setTimeout(() => loadPlayers(srv.id), 300);
+      applyVerificationInfo(info);
+      toast(info.message || `Updated player "${username}"`, info.pending ? 'warn' : 'success');
+      if (info.pending) {
+        setTimeout(() => loadPlayers(srv.id), 1500);
+      }
+      return true;
     } catch (err) {
       toast(err.message, 'error');
+      return false;
     }
   }
 
@@ -1198,25 +1223,33 @@
       }
     });
 
+    $('btn-refresh-players').addEventListener('click', () => {
+      const srv = getSelectedServer();
+      if (srv) loadPlayers(srv.id);
+    });
+
     $('form-whitelist-add').addEventListener('submit', async (e) => {
       e.preventDefault();
       const input = $('input-whitelist-name');
-      await runPlayerAction('whitelist-add', input.value.trim(), '');
-      input.value = '';
+      if (await runPlayerAction('whitelist-add', input.value.trim(), '')) {
+        input.value = '';
+      }
     });
     $('form-op-add').addEventListener('submit', async (e) => {
       e.preventDefault();
       const input = $('input-op-name');
-      await runPlayerAction('op', input.value.trim(), '');
-      input.value = '';
+      if (await runPlayerAction('op', input.value.trim(), '')) {
+        input.value = '';
+      }
     });
     $('form-ban-add').addEventListener('submit', async (e) => {
       e.preventDefault();
       const nameIn = $('input-ban-name');
       const reasonIn = $('input-ban-reason');
-      await runPlayerAction('ban', nameIn.value.trim(), reasonIn.value.trim());
-      nameIn.value = '';
-      reasonIn.value = '';
+      if (await runPlayerAction('ban', nameIn.value.trim(), reasonIn.value.trim())) {
+        nameIn.value = '';
+        reasonIn.value = '';
+      }
     });
 
     // Properties save
@@ -1302,9 +1335,14 @@
     await loadInfo();
     await refreshServers();
     await pollNotifications(true);
+    let tickCount = 0;
     state.refreshTimer = setInterval(() => {
+      tickCount++;
       refreshServers();
       pollNotifications(false);
+      if (state.activeTab === 'players' && state.selectedId && tickCount % 3 === 0) {
+        loadPlayers(state.selectedId);
+      }
     }, 1500);
   }
 

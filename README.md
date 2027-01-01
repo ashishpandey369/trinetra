@@ -12,10 +12,13 @@ When launched, MineHost starts a local web dashboard and opens it automatically 
   - PaperMC Fill v3 API (Paper, with SHA-256 verification)
   - Fabric Meta v2 API (Fabric server launcher)
 - **Automatic Java Setup** — Reads the exact Java major version required by Mojang metadata (including Java 25 for Minecraft 26.x, Java 21 for 1.20.5–1.21.x, Java 17 for 1.18–1.20.4, Java 8 for older releases) and downloads the matching **Eclipse Temurin JRE** automatically if not installed.
+- **Set Auto Launch** — Automatically start a server when you open a selected laptop app (e.g., TLauncher, WhatsApp, Discord) **or** when Minecraft connects to a configured world/server address, with OS & in-app notifications when online or on error.
+- **Desktop App Mode & Shortcuts** — Opens in a standalone app window (`--app` mode when Chrome/Edge/Chromium is available) with a one-click **Install App** shortcut button (`-install-shortcut`).
+- **Players & Verification** — Manage Whitelist, Admins (OPs), Bans, `online-mode`, `white-list`, and `enforce-secure-profile` with live console confirmation when running, direct JSON editing when stopped, and clear guidance for official vs. TLauncher/offline servers.
 - **Live Console** — Real-time Server-Sent Events (SSE) log streaming, level color coding, quick commands (`list`, `save-all`, `time set day`, `weather clear`), and command input.
 - **Visual `server.properties` Editor** — Edit common server settings with toggles/dropdowns while preserving file comments and unknown keys.
-- **LAN & Local Join Addresses** — Displays `localhost:<port>` and your LAN IP address with one-click copy buttons.
-- **Graceful Lifecycle** — Start, Stop (sends `stop` with 25s graceful timeout), Restart, Force Kill, and clean shutdown on `Ctrl+C`.
+- **LAN & Local Join Addresses** — Displays `localhost:<port>`, your LAN IP address with one-click copy buttons, and an on-demand public IP check.
+- **Graceful Lifecycle & Full Delete** — Start, Stop (sends `stop` with 25s graceful timeout), Restart, Force Kill, clean shutdown on `Ctrl+C`, and full server + world/files deletion with disk size preview.
 
 ## Quick Start (End Users)
 
