@@ -80,6 +80,15 @@ type Manager struct {
 	downloadURL   string
 	checksumsURL  string
 	assetExpected int64
+	checkedAt     time.Time
+	listenPort    int
+}
+
+// SetListenPort records the HTTP dashboard port so in-app relaunch binds to the exact same port.
+func (m *Manager) SetListenPort(port int) {
+	m.mu.Lock()
+	m.listenPort = port
+	m.mu.Unlock()
 }
 
 // NewManager creates an updater bound to a GitHub repository.
@@ -187,6 +196,7 @@ func (m *Manager) Check(ctx context.Context) (Status, error) {
 	m.status.ReleaseURL = rel.HTMLURL
 	m.status.ReleaseNotes = strings.TrimSpace(rel.Body)
 	m.status.CheckedAt = time.Now().Format(time.RFC3339)
+	m.checkedAt = time.Now()
 	m.status.Error = ""
 	if available {
 		if dlURL == "" {
@@ -230,13 +240,19 @@ func (m *Manager) installAsync() {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
 
-	st, err := m.Check(ctx)
-	if err != nil {
-		m.emitNotify("error", "Update Check Failed", err.Error())
-		return
-	}
-	if !st.UpdateAvailable {
-		return
+	m.mu.Lock()
+	useCached := m.status.UpdateAvailable && m.downloadURL != "" && time.Since(m.checkedAt) < 5*time.Minute
+	m.mu.Unlock()
+
+	if !useCached {
+		st, err := m.Check(ctx)
+		if err != nil {
+			m.emitNotify("error", "Update Check Failed", err.Error())
+			return
+		}
+		if !st.UpdateAvailable {
+			return
+		}
 	}
 
 	m.mu.Lock()
@@ -265,7 +281,7 @@ func (m *Manager) installAsync() {
 	_ = os.Remove(newPath)
 
 	m.setState(StateDownloading, fmt.Sprintf("Downloading MineHost v%s (%s)…", latestVer, assetName), 0, -1)
-	err = download.File(ctx, download.Options{
+	err := download.File(ctx, download.Options{
 		URL:            dlURL,
 		DestPath:       newPath,
 		ExpectedSHA256: expectedSHA256,
@@ -307,8 +323,12 @@ func (m *Manager) installAsync() {
 	m.setState(StateRestarting, fmt.Sprintf("Relaunching MineHost v%s…", latestVer), 0, 0)
 	time.Sleep(400 * time.Millisecond)
 
+	m.mu.Lock()
+	listenPort := m.listenPort
+	m.mu.Unlock()
+
 	if runtime.GOOS == "windows" {
-		if err := m.launchWindowsUpdater(exePath, newPath); err != nil {
+		if err := m.launchWindowsUpdater(exePath, newPath, listenPort); err != nil {
 			_ = os.Remove(newPath)
 			m.fail(err)
 			m.emitNotify("error", "Update Install Failed", err.Error())
@@ -320,20 +340,25 @@ func (m *Manager) installAsync() {
 		os.Exit(0)
 	}
 
-	// Unix/Linux: rename safely over running binary, release ports/servers FIRST, then relaunch!
+	// Unix/Linux: rename safely over running binary, release ports/servers FIRST, then relaunch detached!
 	if err := os.Rename(newPath, exePath); err != nil {
-		_ = os.Remove(newPath)
-		m.fail(fmt.Errorf("replace executable (%s): %w", exePath, err))
-		m.emitNotify("error", "Update Install Failed", err.Error())
-		return
+		// Fallback for filesystems that disallow direct overwrite rename.
+		_ = os.Remove(exePath)
+		if err2 := os.Rename(newPath, exePath); err2 != nil {
+			_ = os.Remove(newPath)
+			m.fail(fmt.Errorf("replace executable (%s): %w", exePath, err2))
+			m.emitNotify("error", "Update Install Failed", err2.Error())
+			return
+		}
 	}
 	if m.onBeforeRestart != nil {
 		m.onBeforeRestart()
 	}
-	cmd := exec.Command(exePath, relaunchArgs(os.Args[1:])...)
-	cmd.Stdout = os.Stdout
-	cmd.Stderr = os.Stderr
-	cmd.Stdin = os.Stdin
+	cmd := exec.Command(exePath, relaunchArgsWithPort(os.Args[1:], listenPort)...)
+	cmd.Dir = filepath.Dir(exePath)
+	cmd.Stdin = nil
+	cmd.Stdout = nil
+	cmd.Stderr = nil
 	if err := cmd.Start(); err != nil {
 		m.fail(fmt.Errorf("relaunch updated binary: %w", err))
 		return
@@ -344,13 +369,31 @@ func (m *Manager) installAsync() {
 // relaunchArgs preserves user flags while ensuring -no-browser is set so an in-app update
 // reloads the already-open dashboard window instead of spawning a duplicate tab/window.
 func relaunchArgs(existing []string) []string {
-	out := make([]string, 0, len(existing)+1)
+	return relaunchArgsWithPort(existing, 0)
+}
+
+// relaunchArgsWithPort preserves user flags, adds -no-browser, and pins -port so the
+// relaunched app binds to the exact same port the open dashboard window is polling.
+func relaunchArgsWithPort(existing []string, port int) []string {
+	out := make([]string, 0, len(existing)+3)
 	hasNoBrowser := false
-	for _, a := range existing {
+	for i := 0; i < len(existing); i++ {
+		a := existing[i]
+		// Drop any previous -port flag if we're pinning the actual active port.
+		if port > 0 && (a == "-port" || a == "--port") {
+			i++ // skip value
+			continue
+		}
+		if port > 0 && (strings.HasPrefix(a, "-port=") || strings.HasPrefix(a, "--port=")) {
+			continue
+		}
 		out = append(out, a)
 		if a == "-no-browser" || a == "--no-browser" || strings.HasPrefix(a, "-no-browser=") || strings.HasPrefix(a, "--no-browser=") {
 			hasNoBrowser = true
 		}
+	}
+	if port > 0 {
+		out = append(out, "-port", strconv.Itoa(port))
 	}
 	if !hasNoBrowser {
 		out = append(out, "-no-browser")
@@ -358,13 +401,19 @@ func relaunchArgs(existing []string) []string {
 	return out
 }
 
-func (m *Manager) launchWindowsUpdater(exePath, newPath string) error {
-	args := relaunchArgs(os.Args[1:])
+func (m *Manager) launchWindowsUpdater(exePath, newPath string, listenPort int) error {
+	args := relaunchArgsWithPort(os.Args[1:], listenPort)
 	pid := os.Getpid()
-	psHelper := filepath.Join(filepath.Dir(exePath), "minehost-update.ps1")
+	psHelper := filepath.Join(os.TempDir(), fmt.Sprintf("minehost-update-%d.ps1", pid))
+	logPath := filepath.Join(os.Getenv("APPDATA"), "MineHost", "updater.log")
+	if os.Getenv("APPDATA") == "" {
+		logPath = filepath.Join(os.TempDir(), "minehost-updater.log")
+	}
 	psExe := strings.ReplaceAll(exePath, "'", "''")
 	psNew := strings.ReplaceAll(newPath, "'", "''")
+	psDir := strings.ReplaceAll(filepath.Dir(exePath), "'", "''")
 	psSelf := strings.ReplaceAll(psHelper, "'", "''")
+	psLog := strings.ReplaceAll(logPath, "'", "''")
 
 	argList := ""
 	if len(args) > 0 {
@@ -375,22 +424,53 @@ func (m *Manager) launchWindowsUpdater(exePath, newPath string) error {
 		argList = " -ArgumentList @(" + strings.Join(quoted, ",") + ")"
 	}
 
-	script := fmt.Sprintf(`$targetPid = %d
-for ($i = 0; $i -lt 60; $i++) {
+	script := fmt.Sprintf(`$ErrorActionPreference = 'Continue'
+$targetPid = %d
+$log = '%s'
+function Write-Log($m) {
+  try {
+    $dir = Split-Path -Parent $log
+    if ($dir -and -not (Test-Path $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+    Add-Content -Path $log -Value ((Get-Date -Format 's') + ' ' + $m)
+  } catch {}
+}
+Write-Log "Waiting for PID $targetPid to exit..."
+for ($i = 0; $i -lt 100; $i++) {
   if (-not (Get-Process -Id $targetPid -ErrorAction SilentlyContinue)) { break }
   Start-Sleep -Milliseconds 300
 }
-for ($j = 0; $j -lt 20; $j++) {
+Start-Sleep -Milliseconds 400
+$replaced = $false
+for ($j = 0; $j -lt 25; $j++) {
   try {
-    Move-Item -Path '%s' -Destination '%s' -Force
+    Move-Item -Path '%s' -Destination '%s' -Force -ErrorAction Stop
+    $replaced = $true
     break
   } catch {
-    Start-Sleep -Milliseconds 400
+    try {
+      Copy-Item -Path '%s' -Destination '%s' -Force -ErrorAction Stop
+      Remove-Item -Path '%s' -Force -ErrorAction SilentlyContinue
+      $replaced = $true
+      break
+    } catch {
+      Write-Log "Retry $j failed: $($_.Exception.Message)"
+      Start-Sleep -Milliseconds 500
+    }
   }
 }
-Start-Process -FilePath '%s'%s
+if ($replaced) {
+  Write-Log "Executable replaced successfully. Relaunching..."
+  try {
+    Start-Process -FilePath '%s' -WorkingDirectory '%s'%s -ErrorAction Stop
+    Write-Log "Relaunched successfully."
+  } catch {
+    Write-Log "Relaunch failed: $($_.Exception.Message)"
+  }
+} else {
+  Write-Log "ERROR: Could not replace executable after retries."
+}
 Remove-Item -Path '%s' -Force -ErrorAction SilentlyContinue
-`, pid, psNew, psExe, psExe, argList, psSelf)
+`, pid, psLog, psNew, psExe, psNew, psExe, psNew, psExe, psDir, argList, psSelf)
 
 	if err := os.WriteFile(psHelper, []byte(script), 0o600); err != nil {
 		return fmt.Errorf("write Windows updater script: %w", err)

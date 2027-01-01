@@ -44,3 +44,26 @@ fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210 *minehost-windo
 		t.Fatalf("expected empty hash for missing file, got %q", got)
 	}
 }
+
+func TestRelaunchArgsWithPort(t *testing.T) {
+	got := relaunchArgsWithPort([]string{"-data-dir", "/tmp/d", "-port", "8085"}, 8090)
+	want := []string{"-data-dir", "/tmp/d", "-port", "8090", "-no-browser"}
+	if len(got) != len(want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("got %v, want %v", got, want)
+		}
+	}
+	got2 := relaunchArgsWithPort([]string{"-port=9000", "-no-browser"}, 8081)
+	want2 := []string{"-no-browser", "-port", "8081"}
+	if len(got2) != len(want2) {
+		t.Fatalf("got %v, want %v", got2, want2)
+	}
+	for i := range want2 {
+		if got2[i] != want2[i] {
+			t.Fatalf("got %v, want %v", got2, want2)
+		}
+	}
+}

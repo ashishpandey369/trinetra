@@ -56,7 +56,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("Failed to initialize data directory: %v", err)
 	}
-	if !*noShortcut && !*noBrowser {
+	if !*noShortcut {
 		go web.EnsureDesktopShortcutOnce(paths.DataDir)
 	}
 
@@ -136,11 +136,14 @@ func main() {
 	}
 	autoMgr.Start()
 
+	stopTray := func() {}
 	var httpSrv *http.Server
 	updateMgr := updater.NewManager(config.RepoOwner, config.RepoName, config.AppVersion, notifier, func() {
+		syncMgr.StopHeartbeat()
 		autoMgr.Stop()
 		playitMgr.Stop()
 		serverMgr.ShutdownAll(20 * time.Second)
+		stopTray()
 		if httpSrv != nil {
 			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 			defer cancel()
@@ -157,6 +160,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("Failed to start HTTP server: %v", err)
 	}
+	updateMgr.SetListenPort(actualPort)
 
 	url := fmt.Sprintf("http://%s:%d", displayHost(*host), actualPort)
 	httpSrv = &http.Server{
@@ -187,7 +191,6 @@ func main() {
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
 
-	stopTray := func() {}
 	if *enableTray {
 		pngBytes, icoBytes := web.EmbeddedIcon()
 		stopTray = tray.Start(tray.Options{

@@ -160,6 +160,11 @@ func NewHandler(
 			writeError(w, http.StatusNotFound, "API endpoint not found")
 			return
 		}
+		// Prevent stale cached HTML/JS/CSS after an in-app auto-update restart.
+		if r.URL.Path == "/" || strings.HasSuffix(r.URL.Path, ".html") || strings.HasSuffix(r.URL.Path, ".js") || strings.HasSuffix(r.URL.Path, ".css") {
+			w.Header().Set("Cache-Control", "no-store, no-cache, must-revalidate")
+			w.Header().Set("Pragma", "no-cache")
+		}
 		fileServer.ServeHTTP(w, r)
 	})
 

@@ -103,8 +103,48 @@ func EmbeddedIcon() (pngBytes []byte, icoBytes []byte) {
 	return pngBytes, icoBytes
 }
 
-// EnsureDesktopShortcutOnce creates the Desktop/Start Menu/App Launcher icon once on first launch
-// (tracked via markerPath inside dataDir so deleting a shortcut manually won't recreate it on every launch).
+// linuxDesktopDir returns the user's real Desktop directory (respects XDG localized names).
+func linuxDesktopDir(home string) string {
+	if xdgBin, err := exec.LookPath("xdg-user-dir"); err == nil {
+		if out, err := exec.Command(xdgBin, "DESKTOP").Output(); err == nil {
+			dir := strings.TrimSpace(string(out))
+			if dir != "" && dir != home {
+				if info, err := os.Stat(dir); err == nil && info.IsDir() {
+					return dir
+				}
+			}
+		}
+	}
+	return filepath.Join(home, "Desktop")
+}
+
+func desktopShortcutExists() bool {
+	switch runtime.GOOS {
+	case "linux":
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return false
+		}
+		_, err = os.Stat(filepath.Join(linuxDesktopDir(home), "MineHost.desktop"))
+		return err == nil
+	case "windows":
+		// Check standard USERPROFILE Desktop and ask PowerShell only when needed.
+		if up := os.Getenv("USERPROFILE"); up != "" {
+			if _, err := os.Stat(filepath.Join(up, "Desktop", "MineHost.lnk")); err == nil {
+				return true
+			}
+			if _, err := os.Stat(filepath.Join(up, "OneDrive", "Desktop", "MineHost.lnk")); err == nil {
+				return true
+			}
+		}
+		return false
+	default:
+		return true
+	}
+}
+
+// EnsureDesktopShortcutOnce creates or refreshes the Desktop/Start Menu/App Launcher icon whenever
+// it does not exist yet or the MineHost executable path has changed (e.g. moved or updated).
 func EnsureDesktopShortcutOnce(dataDir string) {
 	if dataDir == "" {
 		return
@@ -113,21 +153,27 @@ func EnsureDesktopShortcutOnce(dataDir string) {
 	if err != nil {
 		return
 	}
+	exe, _ = filepath.Abs(exe)
 	// Avoid polluting the user's Desktop when running binaries from temp dirs.
 	tmpDir := os.TempDir()
 	if tmpDir != "" && strings.HasPrefix(exe, tmpDir) {
 		return
 	}
 	marker := filepath.Join(dataDir, ".shortcut-installed")
-	if _, err := os.Stat(marker); err == nil {
+	prevExe := ""
+	if b, err := os.ReadFile(marker); err == nil {
+		prevExe = strings.TrimSpace(string(b))
+	}
+	// Skip only when shortcut points to this exact executable AND still exists on Desktop.
+	if prevExe == exe && desktopShortcutExists() {
 		return
 	}
 	if _, err := InstallDesktopShortcut(); err == nil {
-		_ = os.WriteFile(marker, []byte("ok\n"), 0o644)
+		_ = os.WriteFile(marker, []byte(exe+"\n"), 0o644)
 	}
 }
 
-// InstallDesktopShortcut creates a proper app launcher entry on Linux (both App Menu and ~/Desktop)
+// InstallDesktopShortcut creates a proper app launcher entry on Linux (both App Menu and Desktop)
 // or a Desktop + Start Menu shortcut on Windows, with the native MineHost icon attached.
 func InstallDesktopShortcut() (string, error) {
 	exe, err := os.Executable()
@@ -169,8 +215,11 @@ StartupNotify=true
 		if err := os.WriteFile(appEntry, []byte(content), 0o755); err != nil {
 			return "", err
 		}
-		// Also place a trusted launcher icon on ~/Desktop when it exists.
-		desktopDir := filepath.Join(home, "Desktop")
+		if updBin, err := exec.LookPath("update-desktop-database"); err == nil {
+			_ = exec.Command(updBin, appDir).Run()
+		}
+		// Also place a trusted launcher icon on the real Desktop directory when it exists.
+		desktopDir := linuxDesktopDir(home)
 		if info, err := os.Stat(desktopDir); err == nil && info.IsDir() {
 			deskEntry := filepath.Join(desktopDir, "MineHost.desktop")
 			if os.WriteFile(deskEntry, []byte(content), 0o755) == nil {
@@ -183,11 +232,17 @@ StartupNotify=true
 		return appEntry, nil
 
 	case "windows":
+		iconDir := os.Getenv("APPDATA")
+		if iconDir == "" {
+			if home, hErr := os.UserHomeDir(); hErr == nil {
+				iconDir = filepath.Join(home, "AppData", "Roaming")
+			}
+		}
 		iconPath := ""
-		if len(icoBytes) > 0 {
-			iconDir := filepath.Join(os.Getenv("APPDATA"), "MineHost")
-			if os.MkdirAll(iconDir, 0o755) == nil {
-				p := filepath.Join(iconDir, "minehost.ico")
+		if len(icoBytes) > 0 && iconDir != "" {
+			mineDir := filepath.Join(iconDir, "MineHost")
+			if os.MkdirAll(mineDir, 0o755) == nil {
+				p := filepath.Join(mineDir, "minehost.ico")
 				if os.WriteFile(p, icoBytes, 0o644) == nil {
 					iconPath = p
 				}
@@ -200,16 +255,25 @@ StartupNotify=true
 			iconLine = fmt.Sprintf("  $sc.IconLocation = '%s,0'", strings.ReplaceAll(iconPath, "'", "''"))
 		}
 		script := fmt.Sprintf(`
+$ErrorActionPreference = 'Stop'
 $ws = New-Object -ComObject WScript.Shell
-$desktop = [Environment]::GetFolderPath('Desktop')
-$startMenu = Join-Path ([Environment]::GetFolderPath('Programs')) 'MineHost.lnk'
-foreach ($target in @((Join-Path $desktop 'MineHost.lnk'), $startMenu)) {
+$targets = New-Object System.Collections.Generic.List[string]
+$desk1 = [Environment]::GetFolderPath('Desktop')
+if ($desk1 -and (Test-Path $desk1)) { $targets.Add((Join-Path $desk1 'MineHost.lnk')) }
+$desk2 = Join-Path $env:USERPROFILE 'Desktop'
+if ($desk2 -and (Test-Path $desk2) -and ($desk2 -ne $desk1)) { $targets.Add((Join-Path $desk2 'MineHost.lnk')) }
+$startMenu = [Environment]::GetFolderPath('Programs')
+if ($startMenu -and (Test-Path $startMenu)) { $targets.Add((Join-Path $startMenu 'MineHost.lnk')) }
+foreach ($target in $targets) {
   $sc = $ws.CreateShortcut($target)
   $sc.TargetPath = '%s'
   $sc.WorkingDirectory = '%s'
   $sc.Description = 'MineHost — Minecraft Server Studio'
 %s
   $sc.Save()
+}
+if (Get-Command ie4uinit.exe -ErrorAction SilentlyContinue) {
+  Start-Process -FilePath 'ie4uinit.exe' -ArgumentList '-show' -WindowStyle Hidden -ErrorAction SilentlyContinue
 }
 `, psExe, psWorkDir, iconLine)
 		cmd := exec.Command("powershell", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", script)
