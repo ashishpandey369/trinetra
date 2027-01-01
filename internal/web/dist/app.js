@@ -220,6 +220,13 @@
       name.textContent = srv.name;
 
       top.append(dot, name);
+      const cState = state.cloudStatusMap?.[srv.id];
+      if (cState === 'connected' || cState === 'disconnected') {
+        const cDot = document.createElement('span');
+        cDot.className = `sidebar-cloud-dot ${cState}`;
+        cDot.title = cState === 'connected' ? 'Cloud connected' : 'Cloud not connected';
+        top.appendChild(cDot);
+      }
 
       const sub = document.createElement('div');
       sub.className = 'server-item-sub';
@@ -360,7 +367,15 @@
     $('banner-error').classList.toggle('hidden', !srv.errorMessage);
     if (srv.errorMessage) {
       $('error-text').textContent = srv.errorMessage;
+      const hintEl = $('error-hint');
+      if (srv.crashHint) {
+        hintEl.textContent = `Diagnosis: ${srv.crashHint}`;
+        hintEl.classList.remove('hidden');
+      } else {
+        hintEl.classList.add('hidden');
+      }
     }
+    renderSetupChecklist(srv);
 
     const canSend = srv.status === 'running' || srv.status === 'starting';
     $('console-input').disabled = !canSend;
@@ -413,6 +428,7 @@
     txt.textContent = entry.line || '';
 
     row.append(ts, txt);
+    applyLogFilterToRow(row);
     output.appendChild(row);
 
     while (output.childElementCount > 1500) {
@@ -559,8 +575,136 @@
     text.textContent = message;
   }
 
+  function applyLogFilterToRow(row) {
+    const query = ($('console-search')?.value || '').trim().toLowerCase();
+    const errorsOnly = Boolean($('chk-errors-only')?.checked);
+    const txt = (row.textContent || '').toLowerCase();
+    const isErr = row.classList.contains('ERROR') || row.classList.contains('WARN');
+    const matchText = !query || txt.includes(query);
+    const matchLevel = !errorsOnly || isErr;
+    row.classList.toggle('filtered-out', !(matchText && matchLevel));
+  }
+
+  function applyLogFiltersAll() {
+    for (const row of $('console-output').children) {
+      applyLogFilterToRow(row);
+    }
+  }
+
+  function renderSetupChecklist(srv) {
+    const box = $('setup-checklist');
+    const items = $('setup-checklist-items');
+    if (!box || !items || !srv) return;
+    let dismissed = false;
+    try { dismissed = localStorage.getItem(`minehost.checklist.dismissed.${srv.id}`) === '1'; } catch (_) {}
+    if (dismissed) {
+      box.classList.add('hidden');
+      return;
+    }
+    const cloudConnected = Boolean(state.cloudStatusMap?.[srv.id] === 'connected');
+    const steps = [
+      { label: 'EULA accepted', done: Boolean(srv.eulaAccepted), action: () => $('btn-accept-eula').click() },
+      { label: srv.onlineMode ? 'Account Mode: Official' : 'Account Mode: TLauncher', done: true, action: () => switchTab('players') },
+      { label: cloudConnected ? 'Cloud connected' : 'Connect Cloud (Koofr)', done: cloudConnected, action: () => switchTab('sync') },
+      { label: 'Set TLauncher Auto-Launch', done: Boolean(state.hasAutoLaunch), action: () => openAutoLaunchModal() },
+      { label: 'Share / Invite Friends', done: cloudConnected, action: () => switchTab('sync') },
+    ];
+    if (steps.every((s) => s.done)) {
+      box.classList.add('hidden');
+      return;
+    }
+    box.classList.remove('hidden');
+    items.replaceChildren();
+    for (const st of steps) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `check-pill${st.done ? ' done' : ''}`;
+      btn.textContent = `${st.done ? '✓' : '○'} ${st.label}`;
+      btn.addEventListener('click', st.action);
+      items.appendChild(btn);
+    }
+  }
+
+  async function loadSnapshotsList(serverId) {
+    const box = $('set-snapshots-list');
+    if (!box) return;
+    try {
+      const data = await api(`/api/servers/${encodeURIComponent(serverId)}/snapshots`);
+      const snaps = data.snapshots || [];
+      box.replaceChildren();
+      if (snaps.length === 0) {
+        const empty = document.createElement('p');
+        empty.className = 'player-empty';
+        empty.textContent = 'No snapshots yet — click "Save Snapshot Now" above or wait for auto-backup.';
+        box.appendChild(empty);
+        return;
+      }
+      for (const s of snaps) {
+        const row = document.createElement('div');
+        row.className = 'roster-row';
+        const info = document.createElement('div');
+        info.className = 'roster-info';
+        const title = document.createElement('strong');
+        title.textContent = s.name;
+        const sub = document.createElement('div');
+        sub.className = 'roster-sub';
+        sub.textContent = `${formatBytes(s.sizeBytes)} · ${new Date(s.createdAt).toLocaleString()}`;
+        info.append(title, sub);
+        const actions = document.createElement('div');
+        actions.className = 'roster-actions';
+        const restoreBtn = document.createElement('button');
+        restoreBtn.type = 'button';
+        restoreBtn.className = 'btn btn-primary btn-sm';
+        restoreBtn.textContent = 'Restore';
+        restoreBtn.addEventListener('click', async () => {
+          if (!confirm(`Restore "${s.name}"?\n\nYour server will stop first if running, and your current world is backed up in .minehost-prev-backup/.`)) return;
+          restoreBtn.disabled = true;
+          try {
+            await api(`/api/servers/${encodeURIComponent(serverId)}/snapshots/restore`, {
+              method: 'POST',
+              body: JSON.stringify({ name: s.name }),
+            });
+            toast(`Restored ${s.name}!`, 'success');
+            await refreshServers();
+          } catch (err) {
+            toast(`Restore failed: ${err.message}`, 'error');
+          } finally {
+            restoreBtn.disabled = false;
+          }
+        });
+        const delBtn = document.createElement('button');
+        delBtn.type = 'button';
+        delBtn.className = 'btn btn-danger btn-sm';
+        delBtn.textContent = 'Delete';
+        delBtn.addEventListener('click', async () => {
+          if (!confirm(`Delete snapshot "${s.name}"?`)) return;
+          try {
+            await api(`/api/servers/${encodeURIComponent(serverId)}/snapshots/${encodeURIComponent(s.name)}`, { method: 'DELETE' });
+            toast('Snapshot deleted', 'info');
+            loadSnapshotsList(serverId);
+            refreshServers();
+          } catch (err) {
+            toast(err.message, 'error');
+          }
+        });
+        actions.append(restoreBtn, delBtn);
+        row.append(info, actions);
+        box.appendChild(row);
+      }
+    } catch (err) {
+      box.textContent = `Could not load snapshots: ${err.message}`;
+    }
+  }
+
   function applyHeaderCloudPill(stateKind, label) {
     const pill = $('srv-cloud-badge');
+    if (state.selectedId) {
+      state.cloudStatusMap = state.cloudStatusMap || {};
+      state.cloudStatusMap[state.selectedId] = stateKind;
+      renderSidebar();
+      const srv = getSelectedServer();
+      if (srv) renderSetupChecklist(srv);
+    }
     if (!pill) return;
     pill.classList.remove('connected', 'disconnected');
     if (stateKind === 'connected') pill.classList.add('connected');
@@ -1008,6 +1152,17 @@
     $('set-mem-range').value = String(srv.memoryMB);
     $('set-mem-label').textContent = `${srv.memoryMB} MB`;
     $('set-jvm-args').value = srv.extraJvmArgs || '';
+    if ($('set-auto-restart')) $('set-auto-restart').value = srv.autoRestartTime || '';
+    const iconEl = $('set-icon-preview');
+    if (iconEl) {
+      if (srv.hasIcon) {
+        iconEl.src = `/api/servers/${encodeURIComponent(srv.id)}/icon?t=${Date.now()}`;
+        iconEl.classList.remove('hidden');
+      } else {
+        iconEl.classList.add('hidden');
+      }
+    }
+    loadSnapshotsList(srv.id);
     $('set-dir').textContent = srv.dir;
     const wDir = srv.worldDir || `${srv.dir}/world`;
     $('set-world-dir').textContent = wDir;
@@ -2178,6 +2333,68 @@
     $('btn-clear-log').addEventListener('click', () => {
       $('console-output').replaceChildren();
     });
+    $('console-search').addEventListener('input', applyLogFiltersAll);
+    $('chk-errors-only').addEventListener('change', applyLogFiltersAll);
+    $('btn-download-log').addEventListener('click', () => {
+      const srv = getSelectedServer();
+      if (srv) window.location.href = `/api/servers/${encodeURIComponent(srv.id)}/logs/download`;
+    });
+    $('btn-error-open-console').addEventListener('click', () => switchTab('console'));
+    $('btn-dismiss-checklist').addEventListener('click', () => {
+      const srv = getSelectedServer();
+      if (!srv) return;
+      try { localStorage.setItem(`minehost.checklist.dismissed.${srv.id}`, '1'); } catch (_) {}
+      $('setup-checklist').classList.add('hidden');
+    });
+    $('btn-refresh-snapshots').addEventListener('click', () => {
+      const srv = getSelectedServer();
+      if (srv) loadSnapshotsList(srv.id);
+    });
+    $('input-server-icon').addEventListener('change', async (e) => {
+      const srv = getSelectedServer();
+      const file = e.target.files?.[0];
+      if (!srv || !file) return;
+      const fd = new FormData();
+      fd.append('icon', file);
+      try {
+        const resp = await fetch(`/api/servers/${encodeURIComponent(srv.id)}/icon`, { method: 'POST', body: fd });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok) throw new Error(data.error || 'Icon upload failed');
+        toast('Server icon updated (64×64 PNG)! Restart server to see it in Minecraft.', 'success');
+        await refreshServers();
+        syncSettingsForm();
+      } catch (err) {
+        toast(err.message, 'error');
+      } finally {
+        e.target.value = '';
+      }
+    });
+    const dz = $('sync-dropzone');
+    if (dz) {
+      dz.addEventListener('dragover', (e) => { e.preventDefault(); dz.classList.add('dragover'); });
+      dz.addEventListener('dragleave', () => dz.classList.remove('dragover'));
+      dz.addEventListener('drop', async (e) => {
+        e.preventDefault();
+        dz.classList.remove('dragover');
+        const srv = getSelectedServer();
+        const file = e.dataTransfer?.files?.[0];
+        if (!srv || !file) return;
+        if (!file.name.toLowerCase().endsWith('.zip')) {
+          toast('Please drop a .minehost-world.zip file', 'error');
+          return;
+        }
+        const fd = new FormData();
+        fd.append('bundle', file);
+        try {
+          const resp = await fetch(`/api/servers/${encodeURIComponent(srv.id)}/sync/import`, { method: 'POST', body: fd });
+          const data = await resp.json().catch(() => ({}));
+          if (!resp.ok) throw new Error(data.error || 'Import failed');
+          toast(`Imported "${file.name}" successfully!`, 'success');
+        } catch (err) {
+          toast(err.message, 'error');
+        }
+      });
+    }
 
     // Players & Verification events
     $('verify-online-mode').addEventListener('change', (e) => {
@@ -2522,6 +2739,7 @@
             port: Number($('set-port').value) || srv.port,
             memoryMB: Number($('set-mem-range').value) || srv.memoryMB,
             extraJvmArgs: $('set-jvm-args').value.trim(),
+            autoRestartTime: $('set-auto-restart')?.value || '',
           }),
         });
         toast('Server settings saved', 'success');
