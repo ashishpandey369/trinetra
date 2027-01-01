@@ -1,8 +1,16 @@
 # MineHost
 
+[![Total Downloads](https://img.shields.io/github/downloads/ashishpandey369/trinetra/total?style=for-the-badge&color=40b878&label=Total%20Downloads)](https://github.com/ashishpandey369/trinetra/releases)
+[![Latest Release](https://img.shields.io/github/v/release/ashishpandey369/trinetra?style=for-the-badge&color=2d6a4f&label=Latest%20Release)](https://github.com/ashishpandey369/trinetra/releases/latest)
+[![Latest Release Downloads](https://img.shields.io/github/downloads/ashishpandey369/trinetra/latest/total?style=for-the-badge&color=4b9ce2&label=Latest%20Downloads)](https://github.com/ashishpandey369/trinetra/releases/latest)
+[![Platforms](https://img.shields.io/badge/Platform-Windows%20%7C%20Linux-1b4332?style=for-the-badge)](https://github.com/ashishpandey369/trinetra/releases/latest)
+[![Release Build](https://img.shields.io/github/actions/workflow/status/ashishpandey369/trinetra/release.yml?style=for-the-badge&label=Build)](https://github.com/ashishpandey369/trinetra/actions)
+
 A single portable executable for **Windows** and **Linux** that lets anyone host their own **Minecraft: Java Edition** server in minutes — no manual Java installation or command-line setup required.
 
-When launched, MineHost starts a local web dashboard and opens it automatically in your default browser.
+> **[Download Latest Release](https://github.com/ashishpandey369/trinetra/releases/latest)** · **[View Detailed Download Stats](https://somsubhra.github.io/github-release-stats/?username=ashishpandey369&repository=trinetra)**
+
+When launched, MineHost starts a local web dashboard in standalone desktop app mode (`--app`) and runs quietly in the background system tray.
 
 ## Features
 
@@ -12,7 +20,10 @@ When launched, MineHost starts a local web dashboard and opens it automatically 
   - PaperMC Fill v3 API (Paper, with SHA-256 verification)
   - Fabric Meta v2 API (Fabric server launcher)
 - **Automatic Java Setup** — Reads the exact Java major version required by Mojang metadata (including Java 25 for Minecraft 26.x, Java 21 for 1.20.5–1.21.x, Java 17 for 1.18–1.20.4, Java 8 for older releases) and downloads the matching **Eclipse Temurin JRE** automatically if not installed.
-- **Set Auto Launch** — Automatically start a server when you open a selected laptop app (e.g., TLauncher, WhatsApp, Discord) **or** when Minecraft connects to a configured world/server address, with OS & in-app notifications when online or on error.
+- **Set Auto Launch** — Automatically start a server when you open a selected laptop app (e.g., TLauncher, WhatsApp, Discord — native Win32 process detection & `.lnk` resolver on Windows, `/proc` & `.desktop` on Linux) **or** when Minecraft connects to a configured world/server address, with OS & in-app notifications when online or on error.
+- **Easy Internet Play** — Built-in **UPnP** auto port-forwarding and one-click **playit.gg** tunnel helper (for CGNAT), plus copyable Windows Firewall & Linux `ufw` commands.
+- **Background System Tray & Native Icons** — Pure-Go Win32 tray icon on Windows and GTK/AppIndicator tray helper on Linux with embedded PNG/ICO icons so servers stay alive when you close the window.
+- **One-Click Self-Updater** — Click the version indicator in **Settings** to check GitHub Releases, verify `SHA256SUMS.txt`, replace the executable, and relaunch automatically.
 - **Desktop App Mode & Shortcuts** — Opens in a standalone app window (`--app` mode when Chrome/Edge/Chromium is available) with a one-click **Install App** shortcut button (`-install-shortcut`).
 - **Live Stats & Online Players** — Real-time CPU %, RAM usage, uptime, Paper TPS, and connected player list with one-click OP, Kick, and Ban buttons.
 - **Players & Verification** — Manage Whitelist, Admins (OPs), Bans, `online-mode`, `white-list`, and `enforce-secure-profile` with live console confirmation when running, direct JSON editing when stopped, and clear guidance for official vs. TLauncher/offline servers.
