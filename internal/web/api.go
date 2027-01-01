@@ -100,6 +100,7 @@ func NewHandler(
 	h.mux.HandleFunc("POST /api/autolaunch", h.handleAutoLaunchCreate)
 	h.mux.HandleFunc("DELETE /api/autolaunch/{id}", h.handleAutoLaunchDelete)
 	h.mux.HandleFunc("POST /api/autolaunch/{id}/toggle", h.handleAutoLaunchToggle)
+	h.mux.HandleFunc("POST /api/autolaunch/{id}/launch", h.handleAutoLaunchLaunch)
 	h.mux.HandleFunc("GET /api/autolaunch/login", h.handleLoginAutostartGet)
 	h.mux.HandleFunc("PUT /api/autolaunch/login", h.handleLoginAutostartPut)
 
@@ -437,6 +438,18 @@ func (h *Handler) handleAutoLaunchToggle(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "updated"})
+}
+
+func (h *Handler) handleAutoLaunchLaunch(w http.ResponseWriter, r *http.Request) {
+	if h.autoLaunchMgr == nil {
+		writeError(w, http.StatusServiceUnavailable, "auto-launch manager unavailable")
+		return
+	}
+	if err := h.autoLaunchMgr.LaunchBoth(r.PathValue("id")); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "launched"})
 }
 
 func (h *Handler) handleLoginAutostartGet(w http.ResponseWriter, r *http.Request) {
