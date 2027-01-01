@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 )
 
@@ -19,6 +20,7 @@ func runningPlatformProcesses() []string {
 }
 
 func runningLinuxProc() []string {
+	selfPID := strconv.Itoa(os.Getpid())
 	entries, err := os.ReadDir("/proc")
 	if err != nil {
 		return runningUnixPS()
@@ -33,15 +35,25 @@ func runningLinuxProc() []string {
 		}
 	}
 	for _, e := range entries {
-		if !e.IsDir() || e.Name()[0] < '0' || e.Name()[0] > '9' {
+		if !e.IsDir() || e.Name()[0] < '0' || e.Name()[0] > '9' || e.Name() == selfPID {
 			continue
 		}
 		pidDir := filepath.Join("/proc", e.Name())
 		if comm, err := os.ReadFile(filepath.Join(pidDir, "comm")); err == nil {
-			add(string(comm))
+			c := strings.ToLower(strings.TrimSpace(string(comm)))
+			if c != "minehost" {
+				add(c)
+			}
 		}
 		if cmdline, err := os.ReadFile(filepath.Join(pidDir, "cmdline")); err == nil && len(cmdline) > 0 {
 			joined := strings.ToLower(strings.ReplaceAll(string(cmdline), "\x00", " "))
+			// Skip MineHost itself and dedicated Minecraft server child JVMs.
+			if strings.Contains(joined, "server.jar") && strings.Contains(joined, "nogui") {
+				continue
+			}
+			if strings.Contains(joined, "minehost") {
+				continue
+			}
 			if strings.Contains(joined, ".jar") || strings.Contains(joined, "whatsapp") || strings.Contains(joined, "tlauncher") || strings.Contains(joined, "minecraft") {
 				add(joined)
 			}
@@ -64,11 +76,32 @@ func runningUnixPS() []string {
 	sc := bufio.NewScanner(strings.NewReader(string(data)))
 	for sc.Scan() {
 		line := strings.ToLower(strings.TrimSpace(sc.Text()))
-		if line != "" {
+		if line != "" && line != "minehost" {
 			out = append(out, filepath.Base(line))
 		}
 	}
 	return out
+}
+
+func launchPlatformApp(execPath string) error {
+	execPath = strings.TrimSpace(execPath)
+	if execPath == "" {
+		return nil
+	}
+	// Strip freedesktop field codes (%u, %f, %U, %F) from .desktop Exec lines.
+	parts := strings.Fields(execPath)
+	clean := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if strings.HasPrefix(p, "%") {
+			continue
+		}
+		clean = append(clean, strings.Trim(p, `"'`))
+	}
+	if len(clean) == 0 {
+		return nil
+	}
+	cmd := exec.Command(clean[0], clean[1:]...)
+	return cmd.Start()
 }
 
 func discoverPlatformApps(add func(AppInfo)) {

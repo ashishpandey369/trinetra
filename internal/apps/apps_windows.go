@@ -35,42 +35,94 @@ var (
 	procCreateToolhelp32Snap = modKernel32Apps.NewProc("CreateToolhelp32Snapshot")
 	procProcess32FirstW      = modKernel32Apps.NewProc("Process32FirstW")
 	procProcess32NextW       = modKernel32Apps.NewProc("Process32NextW")
+
+	modUser32Apps         = syscall.NewLazyDLL("user32.dll")
+	procEnumWindows       = modUser32Apps.NewProc("EnumWindows")
+	procIsWindowVisible   = modUser32Apps.NewProc("IsWindowVisible")
+	procGetWindowTextW    = modUser32Apps.NewProc("GetWindowTextW")
+	procGetWindowTextLenW = modUser32Apps.NewProc("GetWindowTextLengthW")
 )
 
-// runningPlatformProcesses enumerates running Windows executables directly via Win32 Toolhelp32 API
-// (zero subprocess spawning, near-zero CPU usage when polling Auto Launch rules).
+var (
+	winTitleCollector []string
+	winEnumCallback   = syscall.NewCallback(enumWindowProc)
+)
+
+func enumWindowProc(hwnd syscall.Handle, _ uintptr) uintptr {
+	vis, _, _ := procIsWindowVisible.Call(uintptr(hwnd))
+	if vis == 0 {
+		return 1
+	}
+	length, _, _ := procGetWindowTextLenW.Call(uintptr(hwnd))
+	if length <= 0 || length > 256 {
+		return 1
+	}
+	buf := make([]uint16, length+1)
+	ret, _, _ := procGetWindowTextW.Call(uintptr(hwnd), uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
+	if ret > 0 {
+		title := strings.ToLower(strings.TrimSpace(syscall.UTF16ToString(buf[:ret])))
+		// Skip MineHost's own window so watching "MineHost" or substring titles never self-triggers.
+		if title != "" && !strings.Contains(title, "minehost") {
+			winTitleCollector = append(winTitleCollector, title)
+		}
+	}
+	return 1
+}
+
+// runningPlatformProcesses enumerates running Windows executables via Win32 Toolhelp32 API
+// AND visible window titles via EnumWindows (zero subprocess spawning).
+// Window titles are critical for detecting apps like TLauncher (runs as javaw.exe)
+// and UWP/Store WhatsApp (runs as ApplicationFrameHost.exe / WhatsApp.Root.exe).
 func runningPlatformProcesses() []string {
-	snap, _, _ := procCreateToolhelp32Snap.Call(th32csSnapProcess, 0)
-	if snap == uintptr(syscall.InvalidHandle) || snap == 0 {
-		return nil
-	}
-	defer syscall.CloseHandle(syscall.Handle(snap))
-
-	var entry processEntry32W
-	entry.Size = uint32(unsafe.Sizeof(entry))
-	ret, _, _ := procProcess32FirstW.Call(snap, uintptr(unsafe.Pointer(&entry)))
-	if ret == 0 {
-		return nil
-	}
-
 	seen := make(map[string]bool)
 	var out []string
-	for {
-		name := strings.ToLower(strings.TrimSpace(syscall.UTF16ToString(entry.ExeFile[:])))
-		if name != "" && !seen[name] {
-			seen[name] = true
-			out = append(out, name)
-		}
-		ret, _, _ = procProcess32NextW.Call(snap, uintptr(unsafe.Pointer(&entry)))
-		if ret == 0 {
-			break
+	add := func(s string) {
+		s = strings.ToLower(strings.TrimSpace(s))
+		if s != "" && !seen[s] {
+			seen[s] = true
+			out = append(out, s)
 		}
 	}
+
+	// 1. Native Win32 process list.
+	snap, _, _ := procCreateToolhelp32Snap.Call(th32csSnapProcess, 0)
+	if snap != uintptr(syscall.InvalidHandle) && snap != 0 {
+		var entry processEntry32W
+		entry.Size = uint32(unsafe.Sizeof(entry))
+		if ret, _, _ := procProcess32FirstW.Call(snap, uintptr(unsafe.Pointer(&entry))); ret != 0 {
+			for {
+				add(syscall.UTF16ToString(entry.ExeFile[:]))
+				if ret, _, _ = procProcess32NextW.Call(snap, uintptr(unsafe.Pointer(&entry))); ret == 0 {
+					break
+				}
+			}
+		}
+		_ = syscall.CloseHandle(syscall.Handle(snap))
+	}
+
+	// 2. Visible window titles (catches TLauncher running inside javaw.exe, WhatsApp Store app, etc.).
+	winTitleCollector = nil
+	_, _, _ = procEnumWindows.Call(winEnumCallback, 0)
+	for _, t := range winTitleCollector {
+		add("title:" + t)
+	}
+	winTitleCollector = nil
+
 	return out
 }
 
-// discoverPlatformApps scans Windows Start Menu shortcuts and resolves real .lnk TargetPath executables
-// in a single batched PowerShell pass.
+// launchPlatformApp starts an application or shortcut (.exe / .lnk / URI) on Windows.
+func launchPlatformApp(execPath string) error {
+	execPath = strings.TrimSpace(execPath)
+	if execPath == "" {
+		return nil
+	}
+	cmd := exec.Command("cmd", "/c", "start", "", execPath)
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	return cmd.Start()
+}
+
+// discoverPlatformApps scans Windows Start Menu & Desktop shortcuts and resolves real .lnk TargetPath executables.
 func discoverPlatformApps(add func(AppInfo)) {
 	var lnkPaths []string
 	var roots []string
@@ -79,6 +131,9 @@ func discoverPlatformApps(add func(AppInfo)) {
 	}
 	if appData := os.Getenv("APPDATA"); appData != "" {
 		roots = append(roots, filepath.Join(appData, `Microsoft\Windows\Start Menu\Programs`))
+	}
+	if home, err := os.UserHomeDir(); err == nil {
+		roots = append(roots, filepath.Join(home, "Desktop"))
 	}
 	for _, root := range roots {
 		_ = filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
@@ -95,16 +150,18 @@ func discoverPlatformApps(add func(AppInfo)) {
 		})
 	}
 
-	// Resolve real target executables via one PowerShell call (fast & accurate for Discord, TLauncher, Chrome, etc.).
 	resolved := resolveWindowsShortcuts(lnkPaths)
 	for _, path := range lnkPaths {
 		base := strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
-		procName := strings.ToLower(base) + ".exe"
+		procName := strings.ToLower(base)
 		execPath := path
 		if target, ok := resolved[strings.ToLower(path)]; ok && target != "" {
-			execPath = target
-			if tb := filepath.Base(target); tb != "" && tb != "." {
-				procName = strings.ToLower(tb)
+			tb := strings.ToLower(filepath.Base(target))
+			// Never use generic java.exe / javaw.exe as the match key (TLauncher uses javaw.exe);
+			// keep the app's own name so window-title matching catches it reliably without false triggers.
+			if tb != "" && tb != "." && tb != "java.exe" && tb != "javaw.exe" {
+				procName = tb
+				execPath = target
 			}
 		}
 		add(AppInfo{
@@ -113,6 +170,24 @@ func discoverPlatformApps(add func(AppInfo)) {
 			ExecPath:    execPath,
 			Source:      "shortcut",
 		})
+	}
+
+	// Also auto-detect common TLauncher install locations if not in Start Menu.
+	if appData := os.Getenv("APPDATA"); appData != "" {
+		for _, cand := range []string{
+			filepath.Join(appData, `.tlauncher\TLauncher.exe`),
+			filepath.Join(appData, `.minecraft\TLauncher.exe`),
+		} {
+			if _, err := os.Stat(cand); err == nil {
+				add(AppInfo{
+					Name:        "TLauncher",
+					ProcessName: "tlauncher",
+					ExecPath:    cand,
+					Source:      "detected",
+				})
+				break
+			}
+		}
 	}
 }
 
@@ -123,7 +198,7 @@ func resolveWindowsShortcuts(paths []string) map[string]string {
 	}
 	script := `
 $ws = New-Object -ComObject WScript.Shell
-$roots = @($env:ProgramData + '\Microsoft\Windows\Start Menu\Programs', $env:APPDATA + '\Microsoft\Windows\Start Menu\Programs')
+$roots = @($env:ProgramData + '\Microsoft\Windows\Start Menu\Programs', $env:APPDATA + '\Microsoft\Windows\Start Menu\Programs', [Environment]::GetFolderPath('Desktop'))
 foreach ($r in $roots) {
   if (-not (Test-Path $r)) { continue }
   Get-ChildItem -Path $r -Filter '*.lnk' -Recurse -ErrorAction SilentlyContinue | ForEach-Object {
