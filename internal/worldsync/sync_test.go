@@ -322,3 +322,31 @@ func TestSnapshotListRestoreAndDelete(t *testing.T) {
 		t.Fatalf("expected 0 snapshots after delete, got %d", len(snaps))
 	}
 }
+
+func TestNormalizeWebDAVURLAndRemoveServer(t *testing.T) {
+	got := normalizeWebDAVURL("https://app.koofr.net/dav/Koofr/My Survival World/")
+	want := "https://app.koofr.net/dav/Koofr/My%20Survival%20World"
+	if got != want {
+		t.Fatalf("normalizeWebDAVURL got %q, want %q", got, want)
+	}
+	// Already escaped should not double-encode.
+	if got2 := normalizeWebDAVURL(want); got2 != want {
+		t.Fatalf("double-encoded URL: got %q, want %q", got2, want)
+	}
+
+	m, err := NewManager(filepath.Join(t.TempDir(), "ws.json"), t.TempDir(), ServerHooks{
+		Dir:         func(string) string { return t.TempDir() },
+		Meta:        func(string) (string, string, string, bool) { return "SMP", "paper", "1.21.4", true },
+		IsRunning:   func(string) bool { return false },
+		StopAndWait: func(string, time.Duration) error { return nil },
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = m.SaveConfig("old", Config{Provider: ProviderFolder, FolderPath: t.TempDir()})
+	m.RemoveServer("old")
+	v := m.GetView(context.Background(), "old", false)
+	if v.Provider != ProviderNone {
+		t.Fatalf("expected deleted server sync config removed, got %+v", v.Provider)
+	}
+}

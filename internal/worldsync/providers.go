@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -64,7 +65,7 @@ func buildProvider(cfg Config) (Provider, error) {
 		return &folderProvider{dir: dir}, nil
 
 	case ProviderWebDAV:
-		base := strings.TrimRight(strings.TrimSpace(cfg.WebDAVURL), "/")
+		base := normalizeWebDAVURL(cfg.WebDAVURL)
 		if base == "" {
 			return nil, fmt.Errorf("WebDAV folder URL is required (e.g. Koofr, Nextcloud, pCloud)")
 		}
@@ -194,8 +195,35 @@ type webdavProvider struct {
 	password string
 }
 
+// normalizeWebDAVURL percent-encodes each path segment (handles spaces & special chars in folder names)
+// without double-encoding already-escaped segments.
+func normalizeWebDAVURL(raw string) string {
+	s := strings.TrimRight(strings.TrimSpace(raw), "/")
+	if s == "" {
+		return ""
+	}
+	u, err := url.Parse(s)
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return s
+	}
+	rawParts := strings.Split(strings.TrimRight(u.Path, "/"), "/")
+	encParts := make([]string, len(rawParts))
+	for i, seg := range rawParts {
+		if seg == "" {
+			continue
+		}
+		if unesc, uErr := url.PathUnescape(seg); uErr == nil {
+			seg = unesc
+		}
+		encParts[i] = url.PathEscape(seg)
+	}
+	u.RawPath = strings.Join(encParts, "/")
+	u.Path = strings.Join(rawParts, "/")
+	return strings.TrimRight(u.String(), "/")
+}
+
 func (p *webdavProvider) fileURL(name string) string {
-	return p.baseURL + "/" + name
+	return p.baseURL + "/" + url.PathEscape(name)
 }
 
 func (p *webdavProvider) do(ctx context.Context, method, url string, body io.Reader, contentLength int64) (*http.Response, error) {

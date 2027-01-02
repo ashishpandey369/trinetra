@@ -1556,6 +1556,19 @@ func (m *Manager) StartHeartbeat() {
 	}()
 }
 
+// RemoveServer deletes all persisted cloud sync config and in-memory state for a deleted server
+// so background heartbeats stop immediately.
+func (m *Manager) RemoveServer(serverID string) {
+	m.mu.Lock()
+	delete(m.store.Servers, serverID)
+	delete(m.busy, serverID)
+	delete(m.progress, serverID)
+	delete(m.queued, serverID)
+	delete(m.hb, serverID)
+	_ = m.saveLocked()
+	m.mu.Unlock()
+}
+
 // StopHeartbeat stops the background presence ticker.
 func (m *Manager) StopHeartbeat() {
 	m.mu.Lock()

@@ -2580,7 +2580,7 @@
             method: 'PUT',
             body: JSON.stringify({
               provider: 'webdav',
-              webdavUrl: `https://app.koofr.net/dav/Koofr/${kFolder}`,
+              webdavUrl: `https://app.koofr.net/dav/Koofr/${kFolder.split('/').map((s) => encodeURIComponent(s)).join('/')}`,
               webdavUser: kEmail,
               webdavPass: kPass,
               autoPullOnAppOpen: true,
@@ -2834,7 +2834,8 @@
     // Cloud Sync events
     $('create-koofr-folder').addEventListener('input', (e) => {
       const f = (e.target.value.trim() || 'MineHost-SMP').replace(/^\/+|\/+$/g, '');
-      $('create-koofr-url-preview').textContent = `https://app.koofr.net/dav/Koofr/${f}`;
+      const enc = f.split('/').map((s) => encodeURIComponent(s)).join('/');
+      $('create-koofr-url-preview').textContent = `https://app.koofr.net/dav/Koofr/${enc}`;
     });
     $('btn-sync-koofr-preset').addEventListener('click', () => {
       const srv = getSelectedServer();
@@ -2854,7 +2855,7 @@
           method: 'POST',
           body: JSON.stringify({
             provider: 'webdav',
-            webdavUrl: `https://app.koofr.net/dav/Koofr/${kFolder}`,
+            webdavUrl: `https://app.koofr.net/dav/Koofr/${kFolder.split('/').map((s) => encodeURIComponent(s)).join('/')}`,
             webdavUser: kEmail,
             webdavPass: kPass,
           }),
