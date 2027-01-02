@@ -700,10 +700,12 @@
     const pill = $('srv-cloud-badge');
     if (state.selectedId) {
       state.cloudStatusMap = state.cloudStatusMap || {};
-      state.cloudStatusMap[state.selectedId] = stateKind;
-      renderSidebar();
-      const srv = getSelectedServer();
-      if (srv) renderSetupChecklist(srv);
+      if (state.cloudStatusMap[state.selectedId] !== stateKind) {
+        state.cloudStatusMap[state.selectedId] = stateKind;
+        renderSidebar();
+        const srv = getSelectedServer();
+        if (srv) renderSetupChecklist(srv);
+      }
     }
     if (!pill) return;
     pill.classList.remove('connected', 'disconnected');
@@ -1154,12 +1156,15 @@
     $('set-jvm-args').value = srv.extraJvmArgs || '';
     if ($('set-auto-restart')) $('set-auto-restart').value = srv.autoRestartTime || '';
     const iconEl = $('set-icon-preview');
+    const rmIconBtn = $('btn-remove-server-icon');
     if (iconEl) {
       if (srv.hasIcon) {
         iconEl.src = `/api/servers/${encodeURIComponent(srv.id)}/icon?t=${Date.now()}`;
         iconEl.classList.remove('hidden');
+        if (rmIconBtn) rmIconBtn.classList.remove('hidden');
       } else {
         iconEl.classList.add('hidden');
+        if (rmIconBtn) rmIconBtn.classList.add('hidden');
       }
     }
     loadSnapshotsList(srv.id);
@@ -1792,6 +1797,7 @@
 
   let tourSteps = [];
   let tourIndex = 0;
+  let tourReturnTab = 'console';
 
   function renderTourStep() {
     const step = tourSteps[tourIndex];
@@ -1831,8 +1837,8 @@
     } catch (_) {}
     const modal = $('modal-tour');
     if (modal?.open) modal.close();
-    if (state.selectedId) {
-      switchTab('console');
+    if (state.selectedId && tourReturnTab && document.getElementById(`tab-${tourReturnTab}`)) {
+      switchTab(tourReturnTab);
     }
   }
 
@@ -1840,6 +1846,7 @@
     if (!steps || steps.length === 0) return;
     tourSteps = steps;
     tourIndex = 0;
+    tourReturnTab = state.activeTab || 'console';
     $('tour-kicker').textContent = kicker;
     renderTourStep();
     const modal = $('modal-tour');
@@ -2724,6 +2731,18 @@
         e.target.value = '';
       }
     });
+    $('btn-remove-server-icon').addEventListener('click', async () => {
+      const srv = getSelectedServer();
+      if (!srv || !confirm('Remove the custom server icon?')) return;
+      try {
+        await api(`/api/servers/${encodeURIComponent(srv.id)}/icon`, { method: 'DELETE' });
+        toast('Server icon removed', 'info');
+        await refreshServers();
+        syncSettingsForm();
+      } catch (err) {
+        toast(err.message, 'error');
+      }
+    });
     const dz = $('sync-dropzone');
     if (dz) {
       dz.addEventListener('dragover', (e) => { e.preventDefault(); dz.classList.add('dragover'); });
@@ -3043,7 +3062,11 @@
           }),
         });
         if ($('sync-backup-interval')) $('sync-backup-interval').value = String(mins);
-        toast(mins > 0 ? `Cloud auto-save set to every ${mins} min` : 'Cloud auto-save set to push on close only', 'success');
+        if (!cur.provider || cur.provider === 'none') {
+          toast('Frequency saved, but connect Cloud Sync (Koofr / WebDAV / GitHub) first so backups can upload!', 'warn');
+        } else {
+          toast(mins > 0 ? `Cloud auto-save set to every ${mins} min` : 'Cloud auto-save set to push on close only', 'success');
+        }
       } catch (err) {
         toast(`Could not save frequency: ${err.message}`, 'error');
       }
@@ -3168,6 +3191,21 @@
 
   function updateCloudProgressUI(v) {
     if (!v) return;
+    // Reflect live 1-second heartbeat connection state without hitting the cloud again from the browser.
+    if (state.selectedId && v.provider && v.provider !== 'none' && typeof v.cloudConnected === 'boolean') {
+      if (v.cloudConnected) {
+        const hbTime = v.lastHeartbeatAt ? new Date(v.lastHeartbeatAt).toLocaleTimeString() : '';
+        applyHeaderCloudPill('connected', `Cloud: Connected (${v.provider})`);
+        if (!v.busy && $('sync-conn-banner')) {
+          setCloudBanner('sync-conn-banner', 'sync-conn-dot', 'sync-conn-text', 'connected', `Cloud connected (${v.provider})${hbTime ? ` · Heartbeat ${hbTime}` : ''}`);
+        }
+      } else {
+        applyHeaderCloudPill('disconnected', 'Cloud: Disconnected');
+        if (!v.busy && $('sync-conn-banner')) {
+          setCloudBanner('sync-conn-banner', 'sync-conn-dot', 'sync-conn-text', 'disconnected', `Cloud disconnected: ${v.lastHeartbeatErr || 'Check connection'}`);
+        }
+      }
+    }
     const pct = Math.max(0, Math.min(100, v.busy ? (v.progressPct || 0) : (v.lastSyncAt ? 100 : 0)));
     if ($('set-cloud-interval') && document.activeElement !== $('set-cloud-interval')) {
       $('set-cloud-interval').value = String(v.cloudBackupIntervalMin ?? 0);
@@ -3266,6 +3304,11 @@
     } catch (_) {}
     await refreshServers();
     await refreshGoOnlineStatus();
+    api('/api/autolaunch').then((a) => {
+      state.hasAutoLaunch = (a.rules || []).length > 0;
+      const srv = getSelectedServer();
+      if (srv) renderSetupChecklist(srv);
+    }).catch(() => {});
     try {
       const savedTab = localStorage.getItem('minehost.activeTab');
       if (savedTab && state.selectedId && document.getElementById(`tab-${savedTab}`)) {
@@ -3286,32 +3329,23 @@
       if (tickCount % 2 === 0 && !($('modal-go-online')?.open)) {
         refreshGoOnlineStatus();
       }
-      if (state.selectedId) {
-        api(`/api/servers/${encodeURIComponent(state.selectedId)}/sync?remote=false`)
-          .then((v) => {
-            updateCloudProgressUI(v);
-            if (v.busy && !state.pushPollTimer) {
-              pollCloudPushProgress(state.selectedId);
-            }
-          })
-          .catch(() => {});
-      }
     }, 2000);
-    // Fast local-only check (<1s, zero network) so pressing X in game pops up the progress bar immediately!
+    // Single lightweight local-only watcher (<1s, zero network) for live 1s heartbeat status & instant push popup!
     state.localPushWatchTimer = setInterval(() => {
-      if (!state.selectedId || state.pushPollTimer) return;
+      if (document.hidden || !state.selectedId || state.pushPollTimer) return;
       api(`/api/servers/${encodeURIComponent(state.selectedId)}/sync?remote=false`)
         .then((v) => {
-          if (v.busy) {
+          if (v.busy && !state.cloudPushActive) {
+            // Reset dismiss flag only when a brand-new push starts so "Close Anyway" stays closed.
             state.dismissedPushBanner = false;
-            updateCloudProgressUI(v);
+          }
+          updateCloudProgressUI(v);
+          if (v.busy) {
             pollCloudPushProgress(state.selectedId);
-          } else if (state.cloudPushActive) {
-            updateCloudProgressUI(v);
           }
         })
         .catch(() => {});
-    }, 700);
+    }, 1000);
     setTimeout(() => checkForUpdates(true), 2500);
   }
 
