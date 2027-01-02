@@ -277,4 +277,48 @@ func TestOneSecondHeartbeatLoop(t *testing.T) {
 	if len(v.Members) != 1 || !v.Members[0].Online || v.Members[0].PlayersOnline != 2 {
 		t.Fatalf("expected live 1s heartbeat member online with 2 players, got %+v", v.Members)
 	}
+	if v.CloudConnected == nil || !*v.CloudConnected {
+		t.Fatalf("expected CloudConnected=true after 1s heartbeat, got %+v", v.CloudConnected)
+	}
+}
+
+func TestSnapshotListRestoreAndDelete(t *testing.T) {
+	dir := t.TempDir()
+	_ = os.MkdirAll(filepath.Join(dir, "world"), 0o755)
+	_ = os.WriteFile(filepath.Join(dir, "world", "level.dat"), []byte("version-1"), 0o644)
+
+	m, err := NewManager(filepath.Join(t.TempDir(), "ws.json"), t.TempDir(), ServerHooks{
+		Dir:         func(string) string { return dir },
+		Meta:        func(string) (string, string, string, bool) { return "SMP", "paper", "1.21.4", true },
+		IsRunning:   func(string) bool { return false },
+		StopAndWait: func(string, time.Duration) error { return nil },
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path, size, err := m.CreateLocalSnapshot("smp")
+	if err != nil || size == 0 {
+		t.Fatalf("CreateLocalSnapshot failed: size=%d err=%v", size, err)
+	}
+	snapName := filepath.Base(path)
+
+	// Modify live world, then restore snapshot.
+	_ = os.WriteFile(filepath.Join(dir, "world", "level.dat"), []byte("broken-v2"), 0o644)
+	snaps, err := m.ListLocalSnapshots("smp")
+	if err != nil || len(snaps) != 1 || snaps[0].Name != snapName {
+		t.Fatalf("unexpected snapshots list: %+v err=%v", snaps, err)
+	}
+	if err := m.RestoreLocalSnapshot("smp", snapName); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := os.ReadFile(filepath.Join(dir, "world", "level.dat"))
+	if string(got) != "version-1" {
+		t.Fatalf("expected restored world content 'version-1', got %q", string(got))
+	}
+	if err := m.DeleteLocalSnapshot("smp", snapName); err != nil {
+		t.Fatal(err)
+	}
+	if snaps, _ := m.ListLocalSnapshots("smp"); len(snaps) != 0 {
+		t.Fatalf("expected 0 snapshots after delete, got %d", len(snaps))
+	}
 }

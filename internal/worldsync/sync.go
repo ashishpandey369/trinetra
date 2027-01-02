@@ -53,12 +53,15 @@ type Config struct {
 // View hides secrets when returning sync config to the UI and includes remote lock metadata.
 type View struct {
 	Config
-	HasWebDAVPass  bool         `json:"hasWebdavPass"`
-	HasGitHubToken bool         `json:"hasGithubToken"`
-	MachineID      string       `json:"machineId"`
-	IsOwner        bool         `json:"isOwner"`
-	StaleHost      bool         `json:"staleHost,omitempty"`
-	Members        []MemberInfo `json:"members,omitempty"`
+	HasWebDAVPass    bool         `json:"hasWebdavPass"`
+	HasGitHubToken   bool         `json:"hasGithubToken"`
+	MachineID        string       `json:"machineId"`
+	IsOwner          bool         `json:"isOwner"`
+	StaleHost        bool         `json:"staleHost,omitempty"`
+	CloudConnected   *bool        `json:"cloudConnected,omitempty"`
+	LastHeartbeatAt  string       `json:"lastHeartbeatAt,omitempty"`
+	LastHeartbeatErr string       `json:"lastHeartbeatErr,omitempty"`
+	Members          []MemberInfo `json:"members,omitempty"`
 	RemoteLock     *LockInfo    `json:"remoteLock,omitempty"`
 	RemoteError    string       `json:"remoteError,omitempty"`
 	Busy           bool         `json:"busy"`
@@ -86,11 +89,15 @@ type storeData struct {
 }
 
 type hbState struct {
-	inFlight    bool
-	lastWriteAt time.Time
-	lastDigest  string
-	failCount   int
-	nextAt      time.Time
+	inFlight      bool
+	lastWriteAt   time.Time
+	lastDigest    string
+	failCount     int
+	nextAt        time.Time
+	hasConnResult bool
+	connOK        bool
+	connErr       string
+	connCheckedAt string
 }
 
 type syncProgress struct {
@@ -224,7 +231,16 @@ func (m *Manager) GetView(ctx context.Context, serverID string, checkRemote bool
 	}
 	phase := m.busy[serverID]
 	prog := m.progress[serverID]
+	hbSt := m.hb[serverID]
 	machineID := m.store.MachineID
+	var cloudConn *bool
+	var lastHBAt, lastHBErr string
+	if hbSt != nil && hbSt.hasConnResult {
+		okVal := hbSt.connOK
+		cloudConn = &okVal
+		lastHBAt = hbSt.connCheckedAt
+		lastHBErr = hbSt.connErr
+	}
 	m.mu.Unlock()
 
 	if cfg.LocalRole == "" {
@@ -237,17 +253,20 @@ func (m *Manager) GetView(ctx context.Context, serverID string, checkRemote bool
 	isOwner := cfg.OwnerMachineID == "" || cfg.OwnerMachineID == machineID
 
 	v := View{
-		Config:         cfg,
-		HasWebDAVPass:  cfg.WebDAVPass != "",
-		HasGitHubToken: cfg.GitHubToken != "",
-		MachineID:      machineID,
-		IsOwner:        isOwner,
-		Busy:           phase != "",
-		Phase:          phase,
-		ProgressBytes:  prog.done,
-		ProgressTotal:  prog.total,
-		ProgressPct:    prog.pct,
-		PushWarning:    phase != "" && prog.warning,
+		Config:           cfg,
+		HasWebDAVPass:    cfg.WebDAVPass != "",
+		HasGitHubToken:   cfg.GitHubToken != "",
+		MachineID:        machineID,
+		IsOwner:          isOwner,
+		CloudConnected:   cloudConn,
+		LastHeartbeatAt:  lastHBAt,
+		LastHeartbeatErr: lastHBErr,
+		Busy:             phase != "",
+		Phase:            phase,
+		ProgressBytes:    prog.done,
+		ProgressTotal:    prog.total,
+		ProgressPct:      prog.pct,
+		PushWarning:      phase != "" && prog.warning,
 	}
 	// Never return secrets back to the browser.
 	v.WebDAVPass = ""
@@ -853,6 +872,16 @@ func (m *Manager) RestoreLocalSnapshot(serverID, name string) error {
 	if _, err := os.Stat(zipPath); err != nil {
 		return fmt.Errorf("snapshot %q not found", clean)
 	}
+	m.mu.Lock()
+	if m.busy[serverID] != "" {
+		cur := m.busy[serverID]
+		m.mu.Unlock()
+		return fmt.Errorf("cannot restore while cloud sync is busy (%s)", cur)
+	}
+	m.busy[serverID] = "Restoring snapshot…"
+	m.mu.Unlock()
+	defer m.clearBusy(serverID)
+
 	if m.hooks.IsRunning(serverID) {
 		if err := m.hooks.StopAndWait(serverID, 30*time.Second); err != nil {
 			return fmt.Errorf("stop server before restore: %w", err)
@@ -994,11 +1023,19 @@ func (m *Manager) BackgroundCloudBackup(ctx context.Context, serverID string) er
 	if m.hooks.OnlineCount != nil {
 		online = m.hooks.OnlineCount(serverID)
 	}
+	myRole := cfg.LocalRole
+	if myRole == "" {
+		if ownerID == machineID {
+			myRole = RoleOwner
+		} else {
+			myRole = RoleCoHost
+		}
+	}
 	members[machineID] = MemberInfo{
 		MachineID:         machineID,
 		HostName:          cfg.HostName,
 		MinecraftUsername: cfg.MinecraftUsername,
-		Role:              cfg.LocalRole,
+		Role:              myRole,
 		LastSeenAt:        nowStr,
 		ServerRunning:     m.hooks.IsRunning(serverID),
 		JoinAddress:       joinAddr,
@@ -1224,6 +1261,10 @@ func (m *Manager) heartbeat(ctx context.Context, serverID string, forceWrite boo
 		m.mu.Lock()
 		if cur := m.hb[serverID]; cur != nil {
 			cur.failCount++
+			cur.hasConnResult = true
+			cur.connOK = false
+			cur.connErr = err.Error()
+			cur.connCheckedAt = time.Now().Format(time.RFC3339)
 			delay := time.Duration(cur.failCount*2) * time.Second
 			if err != nil && (strings.Contains(err.Error(), "429") || strings.Contains(err.Error(), "403") || strings.Contains(strings.ToLower(err.Error()), "rate")) {
 				delay = 15 * time.Second
@@ -1362,6 +1403,10 @@ func (m *Manager) heartbeat(ctx context.Context, serverID string, forceWrite boo
 		cur.lastDigest = digest
 		cur.failCount = 0
 		cur.nextAt = time.Time{}
+		cur.hasConnResult = true
+		cur.connOK = true
+		cur.connErr = ""
+		cur.connCheckedAt = time.Now().Format(time.RFC3339)
 	}
 	m.mu.Unlock()
 
@@ -1490,7 +1535,11 @@ func (m *Manager) StartHeartbeat() {
 						_ = m.heartbeat(ctx, srvID, false)
 					}(it.id)
 					if it.intervalMin > 0 && m.hooks.IsRunning != nil && m.hooks.IsRunning(it.id) {
-						if time.Since(lastAutoBackup[it.id]) >= time.Duration(it.intervalMin)*time.Minute {
+						last, seen := lastAutoBackup[it.id]
+						if !seen {
+							// Wait a full interval after server starts instead of uploading during boot spike.
+							lastAutoBackup[it.id] = time.Now()
+						} else if time.Since(last) >= time.Duration(it.intervalMin)*time.Minute {
 							lastAutoBackup[it.id] = time.Now()
 							go func(srvID string) {
 								ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
@@ -1498,6 +1547,8 @@ func (m *Manager) StartHeartbeat() {
 								_ = m.BackgroundCloudBackup(ctx, srvID)
 							}(it.id)
 						}
+					} else {
+						delete(lastAutoBackup, it.id)
 					}
 				}
 			}

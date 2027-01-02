@@ -148,6 +148,7 @@ func NewHandler(
 	h.mux.HandleFunc("DELETE /api/servers/{id}/snapshots/{name}", h.handleServerSnapshotDelete)
 	h.mux.HandleFunc("GET /api/servers/{id}/icon", h.handleServerIconGet)
 	h.mux.HandleFunc("POST /api/servers/{id}/icon", h.handleServerIconUpload)
+	h.mux.HandleFunc("DELETE /api/servers/{id}/icon", h.handleServerIconDelete)
 	h.mux.HandleFunc("GET /api/servers/{id}/logs/download", h.handleLogsDownload)
 	h.mux.HandleFunc("POST /api/servers/{id}/sync/members/{machineId}/role", h.handleSyncMemberRole)
 	h.mux.HandleFunc("GET /api/servers/{id}/sync/export", h.handleSyncExport)
@@ -850,6 +851,19 @@ func (h *Handler) handleServerIconUpload(w http.ResponseWriter, r *http.Request)
 		h.notifier.Emit("success", "Server Icon Updated", "Saved 64×64 server-icon.png (restart server to show in Minecraft).", id)
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "saved"})
+}
+
+func (h *Handler) handleServerIconDelete(w http.ResponseWriter, r *http.Request) {
+	dir := h.serverMgr.Dir(r.PathValue("id"))
+	if dir == "" {
+		writeError(w, http.StatusNotFound, "server not found")
+		return
+	}
+	if err := os.Remove(filepath.Join(dir, "server-icon.png")); err != nil && !os.IsNotExist(err) {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
 }
 
 func (h *Handler) handleLogsDownload(w http.ResponseWriter, r *http.Request) {
