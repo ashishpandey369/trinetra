@@ -26,4 +26,15 @@ func TestMatchesAppWindowTitleAndCmdline(t *testing.T) {
 	if MatchesApp(running, "spotify.exe", "Spotify") {
 		t.Fatal("Spotify should not match when not running")
 	}
+	// When TLauncher hides its launcher window after clicking Enter the game,
+	// the running Minecraft window must keep the TLauncher rule active!
+	inGame := []string{"javaw.exe", "title:minecraft* 1.21.4 - multiplayer (3rd-party server)"}
+	if !MatchesApp(inGame, "tlauncher", "TLauncher") {
+		t.Fatal("expected TLauncher rule to stay active while Minecraft game window is open")
+	}
+	// MineHost's own title must never keep a launcher rule falsely active.
+	onlyMineHost := []string{"title:minehost — minecraft server studio"}
+	if MatchesApp(onlyMineHost, "tlauncher", "TLauncher") {
+		t.Fatal("MineHost window title must not keep TLauncher rule active")
+	}
 }

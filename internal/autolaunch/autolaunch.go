@@ -68,6 +68,7 @@ type Manager struct {
 	mu            sync.Mutex
 	rules         []Rule
 	prevAppActive map[string]bool
+	pendingClose  map[string]time.Time
 	listeners     map[string]*addressListener
 	stopCh        chan struct{}
 	started       bool
@@ -80,6 +81,7 @@ func NewManager(stateFile string, hooks ServerHooks, notifier *notify.Center) (*
 		hooks:         hooks,
 		notifier:      notifier,
 		prevAppActive: make(map[string]bool),
+		pendingClose:  make(map[string]time.Time),
 		listeners:     make(map[string]*addressListener),
 		stopCh:        make(chan struct{}),
 	}
@@ -387,6 +389,21 @@ func (m *Manager) SyncServerPort(serverID string, newPort int) {
 	}
 }
 
+// ReleaseListenersForServer stops any wake-on-join address listener bound for serverID
+// so starting the Minecraft server does not collide with the listener on the same port.
+func (m *Manager) ReleaseListenersForServer(serverID string) {
+	m.mu.Lock()
+	for _, r := range m.rules {
+		if r.ServerID == serverID {
+			if l, ok := m.listeners[r.ID]; ok {
+				l.stop()
+				delete(m.listeners, r.ID)
+			}
+		}
+	}
+	m.mu.Unlock()
+}
+
 // LaunchBoth starts the linked app (e.g., TLauncher or WhatsApp) AND its Minecraft server at the same time.
 func (m *Manager) LaunchBoth(id string) error {
 	m.mu.Lock()
@@ -440,6 +457,7 @@ func (m *Manager) pollAppRules() {
 	var triggers []Rule
 	var closed []Rule
 
+	now := time.Now()
 	m.mu.Lock()
 	for _, r := range m.rules {
 		if !r.Enabled || r.Mode != ModeApp {
@@ -447,11 +465,21 @@ func (m *Manager) pollAppRules() {
 		}
 		active := apps.MatchesApp(running, r.ProcessName, r.AppName)
 		wasActive := m.prevAppActive[r.ID]
-		m.prevAppActive[r.ID] = active
-		if active && !wasActive {
-			triggers = append(triggers, r)
-		} else if !active && wasActive {
-			closed = append(closed, r)
+		if active {
+			delete(m.pendingClose, r.ID)
+			m.prevAppActive[r.ID] = true
+			if !wasActive {
+				triggers = append(triggers, r)
+			}
+		} else if wasActive {
+			// Debounce app close by 5s so launcher→game window handoffs never trigger a false stop/push.
+			if since, pending := m.pendingClose[r.ID]; !pending {
+				m.pendingClose[r.ID] = now
+			} else if now.Sub(since) >= 5*time.Second {
+				delete(m.pendingClose, r.ID)
+				m.prevAppActive[r.ID] = false
+				closed = append(closed, r)
+			}
 		}
 	}
 	m.mu.Unlock()
@@ -557,6 +585,9 @@ func (m *Manager) triggerRule(r Rule, reason string) {
 			return
 		}
 	}
+
+	// Free any wake-on-join listener holding the server's port BEFORE starting Java.
+	m.ReleaseListenersForServer(r.ServerID)
 
 	if m.hooks.Start != nil {
 		if err := m.hooks.Start(r.ServerID, reason); err != nil {

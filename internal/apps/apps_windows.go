@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"unsafe"
 )
@@ -44,6 +45,7 @@ var (
 )
 
 var (
+	winTitleMu        sync.Mutex
 	winTitleCollector []string
 	winEnumCallback   = syscall.NewCallback(enumWindowProc)
 )
@@ -101,23 +103,29 @@ func runningPlatformProcesses() []string {
 	}
 
 	// 2. Visible window titles (catches TLauncher running inside javaw.exe, WhatsApp Store app, etc.).
+	// Serialized by winTitleMu because EnumWindows writes to a package-level slice.
+	winTitleMu.Lock()
 	winTitleCollector = nil
 	_, _, _ = procEnumWindows.Call(winEnumCallback, 0)
-	for _, t := range winTitleCollector {
+	titles := append([]string(nil), winTitleCollector...)
+	winTitleCollector = nil
+	winTitleMu.Unlock()
+	for _, t := range titles {
 		add("title:" + t)
 	}
-	winTitleCollector = nil
 
 	return out
 }
 
-// launchPlatformApp starts an application or shortcut (.exe / .lnk / URI) on Windows.
+// launchPlatformApp starts an application or shortcut (.exe / .lnk / URI) on Windows safely
+// (handles paths containing spaces, &, %, parentheses, etc. without cmd.exe escaping bugs).
 func launchPlatformApp(execPath string) error {
 	execPath = strings.TrimSpace(execPath)
 	if execPath == "" {
 		return nil
 	}
-	cmd := exec.Command("cmd", "/c", "start", "", execPath)
+	psPath := strings.ReplaceAll(execPath, "'", "''")
+	cmd := exec.Command("powershell", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", "Start-Process -FilePath '"+psPath+"'")
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
 	return cmd.Start()
 }

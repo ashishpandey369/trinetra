@@ -104,10 +104,16 @@ func MatchesApp(running []string, processName, appName string) bool {
 		if keyBase == "java" || keyBase == "javaw" || keyBase == "applicationframehost" || keyBase == "minehost" {
 			continue
 		}
+		// TLauncher & other Minecraft launchers hide their window once the game starts;
+		// keep the rule active while the Minecraft game window itself is open.
+		isMCLauncher := strings.Contains(keyBase, "tlauncher") || strings.Contains(keyBase, "prism") || strings.Contains(keyBase, "modrinth") || keyBase == "minecraft-launcher"
 		for _, proc := range running {
 			if strings.HasPrefix(proc, "title:") {
 				title := strings.TrimPrefix(proc, "title:")
 				if len(keyBase) >= 4 && strings.Contains(title, keyBase) {
+					return true
+				}
+				if isMCLauncher && strings.Contains(title, "minecraft") && !strings.Contains(title, "minehost") {
 					return true
 				}
 				continue

@@ -657,6 +657,9 @@ func (h *Handler) handleServerDelete(w http.ResponseWriter, r *http.Request) {
 		// Release any listening port before removing server files.
 		h.autoLaunchMgr.RemoveByServer(id)
 	}
+	if h.syncMgr != nil {
+		h.syncMgr.RemoveServer(id)
+	}
 	freed, err := h.serverMgr.Delete(id, force)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -674,7 +677,12 @@ func (h *Handler) handleServerEULA(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) handleServerStart(w http.ResponseWriter, r *http.Request) {
-	if err := h.serverMgr.Start(r.PathValue("id")); err != nil {
+	id := r.PathValue("id")
+	if h.autoLaunchMgr != nil {
+		// Release any wake-on-join listener holding the server's port before starting Java.
+		h.autoLaunchMgr.ReleaseListenersForServer(id)
+	}
+	if err := h.serverMgr.Start(id); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}

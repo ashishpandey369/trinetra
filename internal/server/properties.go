@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 )
 
 // DefaultProperties returns sensible initial server.properties values for new servers.
@@ -149,8 +150,15 @@ func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
 		_ = os.Remove(tmp)
 		return err
 	}
-	if err := os.Rename(tmp, path); err != nil {
-		return err
+	var renameErr error
+	for attempt := 0; attempt < 4; attempt++ {
+		if renameErr = os.Rename(tmp, path); renameErr == nil {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if renameErr != nil {
+		return renameErr
 	}
 	// Best-effort parent directory fsync (guarantees rename entry survives hard power loss on Linux).
 	if dir, err := os.Open(filepath.Dir(path)); err == nil {
